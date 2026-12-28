@@ -2,19 +2,18 @@ import AlcoveKit
 import AppKit
 
 extension App {
-    private func panel(_ rect: NSRect, resizable: Bool) -> NSPanel {
-        var style: NSWindow.StyleMask = [.borderless, .nonactivatingPanel]
-        if resizable { style.insert(.resizable) }
+    private func pipPanel(_ rect: NSRect) -> NSPanel {
+        let style: NSWindow.StyleMask = [.borderless, .nonactivatingPanel, .resizable]
         let p = NSPanel(contentRect: rect, styleMask: style, backing: .buffered, defer: false)
         p.backgroundColor = .clear
         p.isOpaque = false
         p.hasShadow = true
         p.hidesOnDeactivate = false
         p.isFloatingPanel = true
-        p.isMovableByWindowBackground = resizable
+        p.isMovableByWindowBackground = true
         p.isReleasedWhenClosed = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-        p.level = resizable ? .floating : .statusBar
+        p.level = .floating
         return p
     }
     func toggleIsland() {
@@ -25,88 +24,136 @@ extension App {
         expanded.toggle()
         renderIsland()
     }
+    func dismissIsland() {
+        guard expanded else { return }
+        expanded = false
+        renderIsland()
+    }
+
     func renderIsland() {
-        guard let s = current, let screen = NSScreen.screens.first, expanded || showPill else {
-            island?.orderOut(nil)
+        let screens = NSScreen.screens
+        let host =
+            screens.first { $0.safeAreaInsets.top > 0 && $0.auxiliaryTopLeftArea != nil } ?? screens.first
+        let active = spaces.active
+        guard let s = current, let host, expanded || showTab,
+            let layout = IslandLayout(screen: host, multiple: active.count > 1)
+        else {
+            island?.hide()
             island = nil
             expanded = false
             return
         }
-        var gap: CGFloat = 0
-        if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea,
-            screen.safeAreaInsets.top > 0
-        {
-            gap = max(0, right.minX - left.maxX)
+        if island == nil {
+            island = IslandPanel()
+            island?.dismiss = { [weak self] in self?.dismissIsland() }
         }
-        let width: CGFloat = expanded ? min(738, screen.visibleFrame.width - 18) : 312 + gap
-        let height: CGFloat = expanded ? 426 : 34
-        let y = !expanded && gap > 0 ? screen.frame.maxY : screen.visibleFrame.maxY - 5
-        let rect = NSRect(x: floor(screen.frame.midX - width / 2), y: y - height, width: width, height: height)
-        if island == nil { island = panel(rect, resizable: false) }
-        guard let island else { return }
-        island.setFrame(rect, display: false)
-        let p = Pane(.black, radius: expanded ? 24 : 16, border: .edge)
-        island.contentView = p
-        p.mark(16, expanded ? 16 : 8, 18)
-        if !expanded {
-            p.text(s.title, 38, 9, 106, 13, .warm, .semibold)
-            p.chip(s.phase.badge, width - 151, 5, 118, s.phase.color)
-            let count = spaces.active.count - 1
-            if count > 0 { p.text("+\(count)", width - 28, 10, 27, 11, .stone) }
-            p.button("", 0, 0, width, height, .clear, .warm) { [weak self] in self?.toggleIsland() }
-                .setAccessibilityLabel("Inspect " + s.title)
-        } else {
-            p.text("Alcove", 40, 16, 125, 14, .warm, .semibold)
-            p.text("This Mac   /   \(spaces.active.count) active", width - 225, 16, 175, 12, .stone, mono: true)
-            p.button("×", width - 43, 10, 30, 28) { [weak self] in self?.toggleIsland() }
-            let n = spaces.active.count
-            let cell = floor((width - 40) / CGFloat(max(n, 1)))
-            for (i, entry) in spaces.active.enumerated() {
-                let title = String(entry.title.prefix(max(4, Int(cell / 8) - 2)))
-                p.button(
-                    title, 20 + CGFloat(i) * cell, 50, cell - 4, 29, entry === s ? .raised : .panel,
-                    entry === s ? .mint : .stone
+        let key = "\(s.id):\(s.phase.rawValue):\(active.count):\(s.title)"
+        island?.present(layout, expanded: expanded, key: key) { p in
+            if expanded { inspector(p, s, active) } else { spaceTab(p, s, active.count) }
+        }
+    }
+
+    private func spaceTab(_ p: Pane, _ s: Space, _ count: Int) {
+        let y = (p.h - 16) / 2
+        let state: String
+        switch s.phase {
+        case .review: state = "Review"
+        case .waiting: state = "Reply"
+        case .unavailable: state = "Offline"
+        default: state = s.phase.rawValue
+        }
+        let mark = String(s.phase.badge.prefix(1))
+        let caption = p.w >= 165 ? mark + " " + state : mark
+        let amount: CGFloat = count > 1 ? 23 : 0
+        let status = p.text(caption, 0, y, 80, 11, s.phase.color, .medium)
+        let span = ceil(status.intrinsicContentSize.width) + 5
+        status.frame = NSRect(x: p.w - 11 - span, y: y, width: span, height: 16)
+        if count > 1 { p.text("+\(count - 1)", status.frame.minX - amount, y, amount, 11, .stone) }
+        p.text(s.title, 11, y, status.frame.minX - 16 - amount, 11.5, .warm, .semibold)
+        let tab = p.button("", 0, 0, p.w, p.h, .clear, .warm) { [weak self] in
+            guard let self, !expanded else { return }
+            expanded = true
+            renderIsland()
+        }
+        let description =
+            "\(s.title), \(s.phase.rawValue), \(count) active \(count == 1 ? "Space" : "Spaces")"
+        tab.setAccessibilityLabel("Inspect " + description)
+        tab.toolTip = description + "  ·  ⌥Space"
+    }
+
+    private func inspector(_ p: Pane, _ s: Space, _ active: [Space]) {
+        let w = p.w
+        p.mark(20, 23, 18)
+        p.text(s.title, 41, 22, w - 238, 15, .warm, .semibold)
+        p.chip(s.phase.badge, w - 186, 20, 126, s.phase.color)
+        let collapse = p.button("", w - 47, 17, 30, 30, .panel) { [weak self] in self?.dismissIsland() }
+        collapse.image = NSImage(systemSymbolName: "chevron.up", accessibilityDescription: nil)
+        collapse.imagePosition = .imageOnly
+        collapse.contentTintColor = .warm
+        collapse.setAccessibilityLabel("Collapse preview")
+        collapse.toolTip = "Collapse preview"
+        var y: CGFloat = 58
+        if active.count > 1 {
+            let step = floor((w - 32) / CGFloat(active.count))
+            for (i, entry) in active.enumerated() {
+                let tab = p.button(
+                    entry.title, 18 + CGFloat(i) * step, y, step - 4, 28,
+                    entry === s ? .raised : .panel, entry === s ? .mint : .stone
                 ) { [weak self] in
                     self?.selected = entry
                     self?.renderIsland()
                 }
+                tab.cell?.lineBreakMode = .byTruncatingTail
+                tab.toolTip = entry.title
+                tab.setAccessibilityLabel(entry.title + ", " + entry.phase.rawValue)
             }
-            let size = floor((width - 60) * 0.59)
-            if s.preview.display != nil {
-                p.put(MonitorView(s.preview, active: true), 20, 95, size, 225)
-            } else {
-                let blank = p.box(20, 95, size, 225)
-                blank.text(s.phase.badge, 5, 99, size - 10, 16, s.phase.color, .medium, center: true)
+            y += 38
+        }
+        let width = floor(w * 0.56)
+        let height = floor(width * 9 / 16)
+        if s.preview.display != nil && s.preview.problem == nil {
+            p.put(MonitorView(s.preview, active: true), 18, y, width, height)
+        } else {
+            let empty = p.box(18, y, width, height)
+            empty.mark((width - 25) / 2, height / 2 - 17, 34)
+        }
+        let x = width + 36
+        let span = w - x - 18
+        p.text(s.agent, x, y + 3, span, 13, .warm, .semibold)
+        let source = s.setup.target?.name ?? s.setup.mode.title + "  ·  \(s.setup.scale)×"
+        p.text(source, x, y + 25, span, 11, .stone, .regular, mono: true)
+        let main =
+            s.pending != nil || s.setup.task.isEmpty || s.preview.problem != nil
+            ? s.requestText : s.setup.task
+        p.text(main, x, y + 55, span, 13, s.pending == nil ? .warm : .amber, lines: 4)
+        if s.preview.problem != nil && s.pending == nil {
+            p.button("Preview settings", x, y + height - 33, span, 33, .warm, .night) { [weak self] in
+                self?.open(s)
             }
-            let x = size + 40
-            let span = width - x - 19
-            p.text(s.title, x, 96, span, 20, .warm, .semibold)
-            p.text(s.agent, x, 132, span, 12, .mint, .medium)
-            p.text(s.setup.task.isEmpty ? s.displayTitle : s.setup.task, x, 163, span, 14, .warm, lines: 3)
-            p.text(s.requestText, x, 238, span, 12, .stone, mono: true, lines: 4)
-            p.chip(s.phase.badge, 20, 341, 134, s.phase.color)
-            if s.pending != nil {
-                p.button("Review request", width - 169, 335, 149, 37, .mint, .night) { [weak self] in
-                    self?.review(s)
+        } else if s.pending != nil {
+            p.button("Review request", x, y + height - 33, span, 33, .mint, .night) { [weak self] in
+                self?.dismissIsland()
+                self?.review(s)
+            }
+        } else if s.display != nil {
+            let take = s.phase == .working && s.setup.target != nil
+            if take {
+                p.button("Take control", x, y + height - 33, span - 82, 33, .panel, .warm) { [weak self] in
+                    self?.spaces.takeControl(s)
                 }
-            } else if s.display != nil {
-                controls(p, s, y: 335)
-                p.button("Open PiP", width - 137, 335, 117, 36, .warm, .night) { [weak self] in self?.showPiP(s) }
             }
-            p.text("Closing a preview keeps this Space running.", 20, 391, width - 205, 12, .stone)
-            p.button("Open in Alcove  ↗", width - 164, 382, 144, 30, .panel, .warm) { [weak self] in self?.open(s)
+            if s.phase == .paused || s.phase == .working {
+                let width = take ? 76 : span
+                p.button(
+                    s.phase == .paused ? "Resume" : "Pause", x + span - width, y + height - 33, width, 33
+                ) {
+                    [weak self] in self?.togglePause(s)
+                }
             }
         }
-        island.orderFrontRegardless()
-    }
-    private func controls(_ p: Pane, _ s: Space, y: CGFloat) {
-        if s.phase == .working, s.setup.target != nil {
-            p.button("Take control", p.w - 366, y, 119, 36) { [weak self] in self?.spaces.takeControl(s) }
-        }
-        if s.phase == .working || s.phase == .paused {
-            p.button(s.phase == .paused ? "Resume" : "Pause", p.w - 238, y, 92, 36) { [weak self] in
-                self?.togglePause(s)
-            }
+        p.button("Open in Alcove  ↗", 18, p.h - 38, 129, 28, .clear, .stone) { [weak self] in self?.open(s) }
+        if s.display != nil && s.preview.problem == nil {
+            p.button("Open PiP", w - 114, p.h - 39, 96, 29, .warm, .night) { [weak self] in self?.showPiP(s) }
         }
     }
     func showPiP(_ s: Space) {
@@ -118,8 +165,8 @@ extension App {
         pipSpace = s
         if pip == nil {
             let frame = screen.visibleFrame
-            let made = panel(
-                NSRect(x: frame.maxX - 414, y: frame.minY + 29, width: 384, height: 280), resizable: true)
+            let made = pipPanel(
+                NSRect(x: frame.maxX - 414, y: frame.minY + 29, width: 384, height: 280))
             made.minSize = NSSize(width: 320, height: 244)
             made.maxSize = NSSize(width: 1100, height: 820)
             made.delegate = self
@@ -172,7 +219,8 @@ extension App {
                 }
             }
         } else if s.phase == .working && s.setup.target != nil {
-            p.button("Take control", p.w - 123, height + 13, 110, 34) { [weak self] in self?.spaces.takeControl(s)
+            p.button("Take control", p.w - 123, height + 13, 110, 34) { [weak self] in
+                self?.spaces.takeControl(s)
             }
         }
         p.text(s.title, 14, height + 11, p.w - 151, 15, .warm, .semibold)

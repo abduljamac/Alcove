@@ -160,7 +160,7 @@ extension App {
         p.button("◉", width - 68, 16, 44) { [weak self] in
             self?.selected = s
             self?.toggleIsland()
-        }.toolTip = "Inspect Island"
+        }.toolTip = "Inspect Space"
         p.box(0, 65, width, 1, .edge, 0, nil)
         let side: CGFloat = min(350, width * 0.30)
         let left = width - side - 66

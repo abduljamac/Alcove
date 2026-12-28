@@ -26,4 +26,7 @@ benchmark: app
 
 .PHONY: mcp-config
 mcp-config:
-	@python3 -c 'import json, os; print(json.dumps({"mcpServers":{"alcove":{"command":os.path.abspath("$(CONTENTS)/MacOS/alcove"),"args":["mcp"]}}}, indent=2))'
+	@helper="$$HOME/Applications/Alcove.app/Contents/MacOS/alcove"; \
+	if [ ! -x "$$helper" ]; then helper="$(CONTENTS)/MacOS/alcove"; fi; \
+	if [ ! -x "$$helper" ]; then echo "Build or install Alcove first." >&2; exit 1; fi; \
+	python3 -c 'import json, os, sys; print(json.dumps({"mcpServers":{"alcove":{"command":os.path.abspath(sys.argv[1]),"args":["mcp"]}}}, indent=2))' "$$helper"

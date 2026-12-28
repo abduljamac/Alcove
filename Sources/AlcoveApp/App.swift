@@ -12,11 +12,11 @@ import Carbon.HIToolbox
     var filter: Phase?
     var selected: Space?
     var inspected: Space?
-    var island: NSPanel?
+    var island: IslandPanel?
     var pip: NSPanel?
     var pipSpace: Space?
     var expanded = false
-    var showPill = true
+    var showTab = !UserDefaults.standard.bool(forKey: "HideSpaceTab")
     var statusItem: NSStatusItem!
     var grid: NSScrollView?
     private var hotKeys: [EventHotKeyRef] = []
@@ -48,7 +48,17 @@ import Carbon.HIToolbox
         spaces.listen()
         menus()
         registerHotkeys()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) {
+            [weak self] event in
+            if event.type != .keyDown {
+                if let self, self.expanded, let clicked = event.window, clicked !== self.island,
+                    let island = self.island,
+                    !island.frame.contains(clicked.convertPoint(toScreen: event.locationInWindow))
+                {
+                    self.dismissIsland()
+                }
+                return event
+            }
             guard let self, window.attachedSheet == nil, !(event.window?.firstResponder is NSTextView) else {
                 return event
             }
@@ -63,7 +73,8 @@ import Carbon.HIToolbox
                 }
                 return nil
             }
-            if expanded && event.modifierFlags.contains(.control), let char = event.charactersIgnoringModifiers,
+            if expanded && event.modifierFlags.contains(.control),
+                let char = event.charactersIgnoringModifiers,
                 let i = Int(char), (1...5).contains(i), i <= spaces.active.count
             {
                 selected = spaces.active[i - 1]
@@ -85,9 +96,16 @@ import Carbon.HIToolbox
             }
             return nil
         }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(refreshIslandPosition),
+            name: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil)
         showWindow()
     }
+    @objc private func refreshIslandPosition() { renderIsland() }
     func applicationWillTerminate(_ notification: Notification) {
+        island?.hide()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         spaces.shutdown()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         for ref in hotKeys { UnregisterEventHotKey(ref) }
@@ -112,7 +130,9 @@ import Carbon.HIToolbox
         return true
     }
     func windowDidResize(_ notification: Notification) {
-        guard let sender = notification.object as? NSWindow, sender === window || sender === pip else { return }
+        guard let sender = notification.object as? NSWindow, sender === window || sender === pip else {
+            return
+        }
         resize?.cancel()
         let item = DispatchWorkItem { [weak self] in
             if sender === self?.window { self?.renderWindow() } else { self?.renderPiP() }
@@ -235,8 +255,10 @@ import Carbon.HIToolbox
                 window.makeFirstResponder(search)
             })
         file.addItem(.separator())
-        file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        file.addItem(withTitle: "Quit Alcove", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        file.addItem(
+            withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        file.addItem(
+            withTitle: "Quit Alcove", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let first = NSMenuItem()
         bar.addItem(first)
         first.submenu = file
@@ -262,15 +284,17 @@ import Carbon.HIToolbox
             menu.addItem(MenuAction("\(s.title)    \(s.phase.badge)") { [weak self] in self?.open(s) })
         }
         menu.addItem(.separator())
-        menu.addItem(MenuAction("Inspect Island     ⌥Space") { [weak self] in self?.toggleIsland() })
+        menu.addItem(MenuAction("Inspect Space     ⌥Space") { [weak self] in self?.toggleIsland() })
         if let s = current {
             menu.addItem(MenuAction("Open PiP for \(s.title)     ⌥P") { [weak self] in self?.showPiP(s) })
         }
         menu.addItem(
-            MenuAction(showPill ? "Hide collapsed Island" : "Show collapsed Island") { [weak self] in
-                self?.showPill.toggle()
-                self?.renderIsland()
-                self?.refreshMenu()
+            MenuAction(showTab ? "Hide Space Tab" : "Show Space Tab") { [weak self] in
+                guard let self else { return }
+                showTab.toggle()
+                UserDefaults.standard.set(!showTab, forKey: "HideSpaceTab")
+                renderIsland()
+                refreshMenu()
             })
         menu.addItem(MenuAction("New Space…", "n") { [weak self] in self?.newSpace() })
         menu.addItem(
@@ -281,7 +305,8 @@ import Carbon.HIToolbox
         menu.addItem(MenuAction("Resource use…") { [weak self] in self?.resourceUse() })
         menu.addItem(MenuAction("Open Alcove", "o") { [weak self] in self?.open() })
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit Alcove", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(
+            withTitle: "Quit Alcove", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
     }
     // Snapshot on demand. There is no diagnostics timer or per-frame counter.
@@ -310,7 +335,8 @@ import Carbon.HIToolbox
         alert.runModal()
     }
     private func registerHotkeys() {
-        var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        var type = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(
             GetApplicationEventTarget(),
             { _, event, _ in
