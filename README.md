@@ -16,7 +16,7 @@ Needs macOS 14 or later. No password or admin rights.
 curl -fsSL https://raw.githubusercontent.com/abduljamac/Alcove/main/install.sh | bash
 ```
 
-Alcove opens and asks for two permissions. **Accessibility** lets the agent use the window you choose. **Screen Recording** shows you the live preview, and is optional. Run the same line again to update.
+Alcove opens and asks for two permissions. **Accessibility** lets the agent use the window you choose. **Screen Recording** shows you the live preview, and is optional while the agent asks before each change. Run the same line again to update.
 
 ## Connect your agent
 

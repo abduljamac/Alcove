@@ -53,6 +53,8 @@ struct Setup {
         if case .attach(let client, _) = pending { return client }
         return nil
     }
+    /// True when the user could neither approve the agent's changes nor see them.
+    func mustBeWatched(_ permitted: Bool = CGPreflightScreenCaptureAccess()) -> Bool { !setup.confirm && !permitted }
     /// Ends the current request. An agent that was asking to join is told no.
     func dropRequest() {
         if let applicant { refused.insert(applicant) }
@@ -236,9 +238,9 @@ struct Waiter {
         update()
         s.preview.onFailure = { [weak self, weak s] text in
             guard let self, let s, s.display != nil else { return }
-            // Without permission there is no picture, but every change still needs approval, so carry on.
+            // Without permission there is no picture, but if every change needs approval the agent can carry on.
             // Any other failure may mean the screen itself has gone.
-            if CGPreflightScreenCaptureAccess() { self.pause(s, text) }
+            if CGPreflightScreenCaptureAccess() || s.mustBeWatched() { self.pause(s, text) }
             self.update()
         }
         Task { [weak self] in await self?.connect(s) }
@@ -327,6 +329,9 @@ struct Waiter {
         Task { [weak self] in
             defer { self?.update() }
             do {
+                if s.mustBeWatched() {
+                    throw Problem("Allow Screen Recording first. This agent makes changes without asking.")
+                }
                 guard CGDisplayIsActive(id) != 0, CGDisplayIsInMirrorSet(id) == 0, CGMainDisplayID() != id else {
                     throw Problem("The virtual display is unavailable.")
                 }

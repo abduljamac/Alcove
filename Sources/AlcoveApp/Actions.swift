@@ -5,6 +5,13 @@ extension Spaces {
     func process(_ req: Request, send: @escaping (Reply) -> Void) throws {
         if req.command == "start" { return try start(req, send) }
         let mine = all.filter { $0.access.owner == req.client || $0.applicant == req.client }
+        // The answer may have come after the last call gave up waiting. Pass it on once.
+        if let no = all.first(where: { $0.refused.contains(req.client) }),
+            req["id"].isEmpty ? req.command == "status" || mine.allSatisfy(\.phase.terminal) : req["id"] == no.id
+        {
+            no.refused.remove(req.client)
+            throw refusal(no)
+        }
         let s: Space
         if !req["id"].isEmpty {
             guard let found = mine.first(where: { $0.id == req["id"] }) else {
@@ -13,10 +20,6 @@ extension Spaces {
             s = found
         } else {
             let live = mine.filter { !$0.phase.terminal }
-            if live.isEmpty, let no = all.first(where: { $0.refused.contains(req.client) }) {
-                no.refused.remove(req.client)
-                throw refusal(no)
-            }
             if req.command == "status" && live.count != 1 {
                 let list = (live.isEmpty ? Array(mine.prefix(3)) : live).map { $0.report() }
                 send(Reply(list.isEmpty ? "You have no Spaces. Call start." : list.joined(separator: "\n\n")))
@@ -34,10 +37,13 @@ extension Spaces {
                 return hold(s, req, send)
             }
             s.pending = nil
+            let answer = Reply("You are no longer asking to join \(s.title).")
+            let held = s.waiters.filter { $0.client == req.client }
             s.waiters.removeAll { $0.client == req.client }
+            held.forEach { $0.send(answer) }
             s.transition(.working, "\(req.label ?? "An agent") stopped asking to join")
             update()
-            return send(Reply("You are no longer asking to join \(s.title)."))
+            return send(answer)
         }
         try s.access.require(req.client, command: req.command)
         if req.command == "status" { return hold(s, req, send) }

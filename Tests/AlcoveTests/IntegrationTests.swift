@@ -94,7 +94,8 @@ final class IntegrationTests: XCTestCase {
 
     @MainActor func testNewcomerCannotActOrEndTheSpaceWhileWaiting() throws {
         let store = Spaces()
-        let s = try joining(store) { _ in }
+        var held = [Reply]()
+        let s = try joining(store) { held.append($0) }
         for (tool, args) in [("inspect", [:]), ("press", ["ref": "1.1"]), ("ask", ["question": "Hi?"])] {
             XCTAssertThrowsError(try call(store, "b", tool, args), tool)
         }
@@ -102,6 +103,9 @@ final class IntegrationTests: XCTestCase {
         XCTAssertEqual(s.phase, .working, "Finishing only takes back the request")
         XCTAssertEqual(s.access.owner, "a")
         XCTAssertNil(s.pending)
+        XCTAssertEqual(held.count, 1, "The call that was waiting gets an answer too")
+        XCTAssertTrue(s.waiters.isEmpty)
+        XCTAssertTrue(s.refused.isEmpty)
     }
 
     @MainActor func testRefusalIsHeardEvenIfNobodyWasWaiting() throws {
@@ -113,6 +117,28 @@ final class IntegrationTests: XCTestCase {
             XCTAssertTrue(String(describing: $0).contains("did not let you join"))
         }
         try call(store, "b", "status") { XCTAssertEqual($0.text, "You have no Spaces. Call start.") }
+    }
+
+    @MainActor func testLateRefusalIsHeardByIdOrBesideAnotherSpace() throws {
+        for byID in [true, false] {
+            let store = Spaces()
+            let s = try joining(store) { _ in }
+            let other = working(store, owner: "b", "Other")
+            s.waiters.removeAll()
+            store.decide(s, allow: false)
+            XCTAssertThrowsError(try call(store, "b", "status", byID ? ["id": s.id] : [:])) {
+                XCTAssertTrue(String(describing: $0).contains("did not let you join"))
+            }
+            try call(store, "b", "status") { XCTAssertTrue($0.text.contains(other.id)) }
+        }
+    }
+
+    @MainActor func testAnAgentThatDoesNotAskMustBeVisible() {
+        let s = working(Spaces(), owner: "a")
+        XCTAssertFalse(s.mustBeWatched(false), "Every change needs approval, so a picture is optional")
+        s.setup.confirm = false
+        XCTAssertTrue(s.mustBeWatched(false))
+        XCTAssertFalse(s.mustBeWatched(true))
     }
 
     @MainActor func testTakeoverTellsTheFirstAgent() throws {

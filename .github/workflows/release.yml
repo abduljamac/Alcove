@@ -1,4 +1,5 @@
 # Push a tag such as v0.2.0 to publish the zip that install.sh downloads.
+# The notes come from the section of CHANGELOG.md with the same version.
 name: Release
 on:
   push:
@@ -11,11 +12,31 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Read the notes
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v want="## $version" '$0 == want {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "Add a section for ${version} to CHANGELOG.md first." >&2; exit 1; }
+          cat >> notes.md <<'END'
+
+          ## Install or update
+
+          ```sh
+          curl -fsSL https://raw.githubusercontent.com/abduljamac/Alcove/main/install.sh | bash
+          ```
+
+          Then connect Claude Code, or see the [README](https://github.com/abduljamac/Alcove#connect-your-agent) for other agents:
+
+          ```sh
+          claude mcp add alcove -- "$HOME/Applications/Alcove.app/Contents/MacOS/alcove" mcp
+          ```
+          END
       - run: make test
       - run: make dist VERSION="${GITHUB_REF_NAME#v}"
       # A tag with a dash, such as v0.3.0-beta.1, never becomes the latest release that install.sh fetches.
       - run: |
-          gh release create "$GITHUB_REF_NAME" .build/Alcove.zip .build/Alcove.zip.sha256 --verify-tag --generate-notes \
+          gh release create "$GITHUB_REF_NAME" .build/Alcove.zip .build/Alcove.zip.sha256 --verify-tag \
+            --title "Alcove ${GITHUB_REF_NAME#v}" --notes-file notes.md \
             $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)
         env:
           GH_TOKEN: ${{ github.token }}

@@ -145,6 +145,10 @@ import AppKit
             warning.stringValue = "Choose a window for this agent."
             return
         }
+        guard confirm.state == .on || CGPreflightScreenCaptureAccess() else {
+            warning.stringValue = "Allow Screen Recording first, so you can watch an agent that does not ask."
+            return
+        }
         let typed = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         setup.name = typed.isEmpty ? spaces.freeName(for: setup.target) : typed
         setup.task = task.stringValue

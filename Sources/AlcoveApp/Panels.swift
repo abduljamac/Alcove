@@ -514,6 +514,8 @@ extension App {
                 }
             } else if s.phase == .paused && s.setup.target != nil && !AXIsProcessTrusted() {
                 p.button("Allow Accessibility", left, foot, span, 32, .warm, .night) { privacy(false) }
+            } else if s.phase == .paused && s.mustBeWatched() {
+                p.button("Allow Screen Recording", left, foot, span, 32, .warm, .night) { privacy(true) }
             } else if s.phase == .paused {
                 let title = s.helping ? "Hand back to the agent" : "Resume agent"
                 p.button(title, left, foot, span, 32, .mint, .night) { [weak self] in self?.togglePause(s) }
