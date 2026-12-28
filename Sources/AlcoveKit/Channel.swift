@@ -4,6 +4,8 @@ import Foundation
 // One framed call per connection. No TCP port, polling or shared data files.
 public struct LocalChannel: Sendable {
     public static let shared = LocalChannel()
+    /// Seconds a reply may wait for the user. Many MCP clients give up at 60.
+    public static let patience = 25
     private let folder: String
     init(testID: UUID? = nil) {
         folder = "/tmp/alcove-\(getuid())" + (testID.map { "-" + $0.uuidString } ?? "")
@@ -25,16 +27,16 @@ public struct LocalChannel: Sendable {
         guard lstat(folder, &record) == 0, record.st_uid == getuid(),
             record.st_mode & S_IFMT == S_IFDIR, record.st_mode & 0o077 == 0
         else {
-            throw Problem("Open Alcove first. Its private socket directory must be owned by the current user.")
+            throw Problem("Alcove is not running. Ask the user to open it.")
         }
     }
-    private func prepare(_ fd: Int32) throws {
+    private func prepare(_ fd: Int32, wait: Int = 10) throws {
         var uid: uid_t = 0
         var gid: gid_t = 0
         var flag: Int32 = 1
         guard getpeereid(fd, &uid, &gid) == 0, uid == getuid() else { throw Problem("Different local user.") }
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &flag, socklen_t(MemoryLayout.size(ofValue: flag)))
-        var timeout = timeval(tv_sec: 10, tv_usec: 0)
+        var timeout = timeval(tv_sec: wait, tv_usec: 0)
         for opt in [SO_RCVTIMEO, SO_SNDTIMEO] {
             setsockopt(fd, SOL_SOCKET, opt, &timeout, socklen_t(MemoryLayout<timeval>.size))
         }
@@ -77,8 +79,11 @@ public struct LocalChannel: Sendable {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw Problem("Failed to create local socket.") }
         defer { close(fd) }
-        do { try withAddress { connect(fd, $0, $1) } } catch { throw Problem("Open Alcove.app first.") }
-        try prepare(fd)
+        do { try withAddress { connect(fd, $0, $1) } } catch {
+            throw Problem("Alcove is not running. Ask the user to open it.")
+        }
+        // Replies can wait for the user. Allow for that, plus the work that follows a decision.
+        try prepare(fd, wait: Self.patience + 20)
         try write(JSONEncoder().encode(request), to: fd)
         return try JSONDecoder().decode(Reply.self, from: read(fd, limit: 12_000_000))
     }
@@ -96,7 +101,7 @@ public struct LocalChannel: Sendable {
         unlink(path)
         do {
             try withAddress { bind(fd, $0, $1) }
-            guard Darwin.listen(fd, 8) == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else {
+            guard Darwin.listen(fd, 16) == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else {
                 throw Problem("Could not start local listener.")
             }
         } catch {
@@ -105,7 +110,8 @@ public struct LocalChannel: Sendable {
             throw error
         }
         let queue = DispatchQueue(label: "local.alcove.listen")
-        let slots = DispatchSemaphore(value: 8)
+        // A waiting reply holds a slot but no thread.
+        let slots = DispatchSemaphore(value: 48)
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         source.setCancelHandler {
             close(fd)
@@ -123,7 +129,7 @@ public struct LocalChannel: Sendable {
                 do {
                     _ = fcntl(peer, F_SETFL, 0)
                     try prepare(peer)
-                    let request = try JSONDecoder().decode(Request.self, from: read(peer, limit: 32768))
+                    let request = try JSONDecoder().decode(Request.self, from: read(peer, limit: 65536))
                     try request.validate()
                     DispatchQueue.main.async {
                         handler(request) { response in

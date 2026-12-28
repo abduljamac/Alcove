@@ -1,77 +1,340 @@
+import AlcoveKit
 import AppKit
+import DisplayBridge
 import XCTest
 
 @testable import AlcoveApp
 
 final class IslandLayoutTests: XCTestCase {
-    func testCameraWidthAndMenuItems() throws {
-        let frame = CGRect(x: 0, y: 0, width: 1728, height: 1117)
-        let left = CGRect(x: 0, y: 1085, width: 771.5, height: 32)
-        let right = CGRect(x: 956.5, y: 1085, width: 771.5, height: 32)
-        let visible = CGRect(x: 0, y: 75, width: 1728, height: 1005)
-        let layout = try XCTUnwrap(
-            IslandLayout(frame: frame, visible: visible, inset: 32, left: left, right: right, multiple: false)
-        )
-        let bridge = try XCTUnwrap(layout.bridge)
-        XCTAssertEqual(layout.compact.width, 185)
-        XCTAssertEqual(layout.compact.height, 24)
-        XCTAssertEqual(layout.compact.maxY, visible.maxY)
-        XCTAssertEqual(layout.compact.midX, bridge.midX)
-        XCTAssertEqual(bridge.minY, visible.maxY)
-        XCTAssertEqual(bridge.maxY, frame.maxY)
-        for rect in [bridge, layout.compact, layout.inspector] {
-            XCTAssertFalse(rect.intersects(left))
-            XCTAssertFalse(rect.intersects(right))
+    private let frame = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+    private func macBook(_ frame: CGRect, _ left: CGFloat, _ right: CGFloat) -> IslandLayout? {
+        IslandLayout(
+            frame: frame, visible: frame.insetBy(dx: 0, dy: 38), inset: 32,
+            left: CGRect(x: frame.minX, y: frame.maxY - 32, width: left - frame.minX, height: 32),
+            right: CGRect(x: right, y: frame.maxY - 32, width: frame.maxX - right, height: 32))
+    }
+
+    func testWrapsTheCameraFlushWithTheTopEdge() throws {
+        let layout = try XCTUnwrap(macBook(frame, 771.5, 956.5))
+        for mode in [IslandLayout.Mode.idle, .closed, .hover, .peek, .tall, .open] {
+            let rect = layout.global(mode)
+            XCTAssertEqual(rect.maxY, frame.maxY)
+            XCTAssertEqual(rect.midX, 864, accuracy: 0.01)
+            XCTAssertTrue(layout.canvas.contains(rect))
+            XCTAssertTrue(frame.contains(rect))
         }
-        XCTAssertTrue(visible.contains(layout.inspector))
-        XCTAssertEqual(layout.inspector.maxY, layout.compact.maxY)
-        let small = layout.outline(expanded: false, in: layout.inspector)
-        let large = layout.outline(expanded: true, in: layout.inspector)
-        XCTAssertEqual(small.boundingBoxOfPath.size, layout.compact.size)
-        XCTAssertEqual(large.boundingBoxOfPath.size, layout.inspector.size)
-        XCTAssertTrue(large.contains(CGPoint(x: 300, y: 1)))
-        XCTAssertFalse(large.contains(CGPoint(x: 50, y: 1)))
-        XCTAssertTrue(small.contains(CGPoint(x: 210, y: 1)))
-        XCTAssertFalse(small.contains(CGPoint(x: 210, y: 23)))
+        XCTAssertEqual(layout.closed.height, 32)
+        XCTAssertEqual(layout.global(.closed).minX, 771.5 - IslandLayout.wing)
     }
 
-    func testOffsetMonitorAndAutoHiddenMenu() throws {
-        let frame = CGRect(x: -1512, y: 120, width: 1512, height: 982)
-        let left = CGRect(x: -1512, y: 1070, width: 662, height: 32)
-        let right = CGRect(x: -680, y: 1070, width: 680, height: 32)
-        let layout = try XCTUnwrap(
-            IslandLayout(frame: frame, visible: frame, inset: 32, left: left, right: right, multiple: true))
-        XCTAssertEqual(layout.compact.midX, -765)
-        XCTAssertEqual(layout.inspector.midX, -765)
-        XCTAssertEqual(layout.compact.maxY, 1070)
-        XCTAssertEqual(layout.inspector.maxY, 1070)
-        XCTAssertTrue(frame.contains(layout.inspector))
+    func testStatesShareElementsSoTheyCanAnimate() throws {
+        let layout = try XCTUnwrap(macBook(frame, 771.5, 956.5))
+        func elements(_ mode: IslandLayout.Mode) -> [CGPathElementType] {
+            var types = [CGPathElementType]()
+            layout.outline(mode).applyWithBlock { types.append($0.pointee.type) }
+            return types
+        }
+        for mode in [IslandLayout.Mode.idle, .hover, .peek, .tall, .open] { XCTAssertEqual(elements(mode), elements(.closed)) }
+        let body = layout.body(.open)
+        XCTAssertTrue(layout.outline(.open).contains(CGPoint(x: body.midX, y: body.maxY - 1)))
+        XCTAssertFalse(layout.outline(.open).contains(CGPoint(x: body.minX + 1, y: body.maxY - 1)))
+        XCTAssertFalse(layout.outline(.closed).contains(CGPoint(x: body.midX, y: body.maxY - 1)))
     }
 
-    func testExternalScreenAndMissingCameraData() throws {
-        let frame = CGRect(x: 1440, y: -200, width: 1920, height: 1080)
+    func testIdleHidesBehindTheCamera() throws {
+        let layout = try XCTUnwrap(macBook(frame, 771.5, 956.5))
+        let camera = try XCTUnwrap(layout.camera)
+        XCTAssertTrue(camera.insetBy(dx: -0.5, dy: -0.5).contains(layout.global(.idle)))
+        XCTAssertTrue(camera.width - layout.outline(.idle).boundingBox.width < 1)
+        let plain = try XCTUnwrap(IslandLayout(frame: frame, visible: frame, inset: 0, left: nil, right: nil))
+        XCTAssertEqual(plain.global(.idle).height, 0)
+    }
+
+    func testOffsetMonitor() throws {
+        let side = CGRect(x: -1512, y: 120, width: 1512, height: 982)
+        let layout = try XCTUnwrap(macBook(side, -850, -680))
+        XCTAssertEqual(layout.global(.open).midX, -765)
+        XCTAssertEqual(layout.global(.open).maxY, side.maxY)
+        XCTAssertTrue(side.contains(layout.global(.open)))
+    }
+
+    func testDisplayWithoutCamera() throws {
+        let screen = CGRect(x: 1440, y: -200, width: 1920, height: 1080)
         let visible = CGRect(x: 1510, y: -200, width: 1850, height: 1056)
-        for top: CGFloat in [0, 32] {
+        for (area, bar) in [(visible, 24.0), (screen, 24.0)] {
             let layout = try XCTUnwrap(
-                IslandLayout(
-                    frame: frame, visible: visible, inset: top, left: nil, right: nil, multiple: false))
-            XCTAssertNil(layout.bridge)
-            XCTAssertEqual(layout.compact.midX, visible.midX)
-            XCTAssertLessThan(layout.compact.maxY, visible.maxY)
-            XCTAssertTrue(visible.contains(layout.inspector))
+                IslandLayout(frame: screen, visible: area, inset: 0, left: nil, right: nil))
+            XCTAssertNil(layout.camera)
+            XCTAssertEqual(layout.bar, bar)
+            XCTAssertEqual(layout.global(.closed).midX, screen.midX)
+            XCTAssertEqual(layout.global(.closed).maxY, screen.maxY)
         }
     }
 
     func testSmallScreens() throws {
         for width in [480, 512, 600, 800] {
             let rect = CGRect(x: 0, y: 0, width: width, height: 400)
-            let layout = IslandLayout(
-                frame: rect, visible: rect, inset: 0, left: nil, right: nil, multiple: true)
-            if width < 512 {
-                XCTAssertNil(layout)
-            } else {
-                XCTAssertTrue(rect.contains(try XCTUnwrap(layout).inspector))
+            let layout = IslandLayout(frame: rect, visible: rect, inset: 0, left: nil, right: nil)
+            XCTAssertEqual(layout == nil, width < 512)
+            if let layout { XCTAssertTrue(rect.contains(layout.global(.open))) }
+        }
+    }
+
+    func testHoverOpensAfterADwellAndClosesOnLeaving() {
+        var intent = HoverIntent()
+        XCTAssertEqual(intent.enter(open: false), HoverIntent.openDelay)
+        XCTAssertNil(intent.leave(open: false, pinned: false))
+        XCTAssertNil(intent.enter(open: true))
+        XCTAssertEqual(intent.leave(open: true, pinned: false), HoverIntent.closeDelay)
+    }
+
+    func testLeavingNeverClosesAPanelWithTheKeyboard() {
+        var intent = HoverIntent()
+        _ = intent.enter(open: true)
+        XCTAssertNil(intent.leave(open: true, pinned: true))
+    }
+
+    func testSwipes() {
+        var intent = HoverIntent()
+        XCTAssertFalse(intent.swipe(40, open: false, began: true))
+        XCTAssertTrue(intent.swipe(30, open: false, began: false))
+        // The wrong way, a reversal and a new gesture all start again.
+        XCTAssertFalse(intent.swipe(90, open: true, began: true))
+        XCTAssertFalse(intent.swipe(-50, open: true, began: false))
+        XCTAssertFalse(intent.swipe(5, open: true, began: false))
+        XCTAssertFalse(intent.swipe(-50, open: true, began: false))
+        XCTAssertFalse(intent.swipe(-50, open: true, began: true))
+        XCTAssertTrue(intent.swipe(-20, open: true, began: false))
+    }
+}
+
+/// Everything in the notch must fit: nothing overlapping, cut off, too near the edge or under the camera.
+final class SpacingTests: XCTestCase {
+    private let long = String(repeating: "Ship the order to the warehouse, then email everyone involved. ", count: 12)
+    private var screens: [(String, IslandLayout)] {
+        func notched(_ width: CGFloat, _ height: CGFloat, _ gap: CGFloat, _ inset: CGFloat) -> IslandLayout {
+            let frame = CGRect(x: 0, y: 0, width: width, height: height)
+            let side = (width - gap) / 2
+            return IslandLayout(
+                frame: frame, visible: frame, inset: inset,
+                left: CGRect(x: 0, y: height - inset, width: side, height: inset),
+                right: CGRect(x: width - side, y: height - inset, width: side, height: inset))!
+        }
+        func plain(_ width: CGFloat, _ height: CGFloat) -> IslandLayout {
+            let frame = CGRect(x: 0, y: 0, width: width, height: height)
+            return IslandLayout(frame: frame, visible: frame, inset: 0, left: nil, right: nil)!
+        }
+        return [
+            ("MacBook Pro 16", notched(1728, 1117, 185, 32)), ("MacBook Air 13", notched(1470, 956, 179, 32)),
+            ("Largest text", notched(1024, 665, 126, 23)), ("Monitor", plain(2560, 1440)), ("Tiny", plain(512, 384)),
+        ]
+    }
+
+    @MainActor private func check(_ p: Pane, _ layout: IslandLayout, _ name: String, open: Bool = true) {
+        let camera = layout.camera.map {
+            CGRect(x: (p.w - $0.width) / 2, y: 0, width: $0.width, height: layout.bar)
+        }
+        // What the eye sees, not the empty part of a label's frame.
+        var seen: [(String, CGRect)] = []
+        for view in p.subviews {
+            var frame = view.frame
+            var label = "\(type(of: view))"
+            if let text = view as? NSTextField {
+                guard !text.stringValue.isEmpty else { continue }
+                label = text.stringValue
+                let width = min(frame.width, ceil(text.intrinsicContentSize.width))
+                if text.alignment == .center { frame.origin.x += (frame.width - width) / 2 }
+                if text.alignment == .right { frame.origin.x += frame.width - width }
+                frame.size.width = width
+            }
+            if let button = view as? ActionButton {
+                label = button.accessibilityLabel() ?? ""
+                if button.attributedTitle.length == 0 && button.image == nil { continue }
+                let needed = button.attributedTitle.size().width
+                XCTAssertTrue(needed + 8 <= frame.width || button.toolTip != nil, "\(name): “\(label)” is cut off")
+                XCTAssertGreaterThanOrEqual(frame.height, 22, "\(name): “\(label)” is hard to hit")
+            }
+            seen.append((label, frame))
+            XCTAssertGreaterThan(frame.width, 10, "\(name): “\(label)” has no width")
+            let room = open ? p.bounds.insetBy(dx: 15, dy: 0).divided(atDistance: 18, from: .maxYEdge).remainder : p.bounds
+            XCTAssertTrue(room.insetBy(dx: -0.5, dy: -0.5).contains(frame), "\(name): “\(label)” \(frame) leaves \(room)")
+            if let camera {
+                XCTAssertFalse(camera.insetBy(dx: 1, dy: 1).intersects(frame), "\(name): “\(label)” is under the camera")
             }
         }
+        for (i, a) in seen.enumerated() {
+            for b in seen[(i + 1)...] {
+                let shared = a.1.intersection(b.1)
+                XCTAssertTrue(
+                    shared.isNull || shared.width <= 1 || shared.height <= 1,
+                    "\(name): “\(a.0)” \(a.1) overlaps “\(b.0)” \(b.1)")
+            }
+        }
+    }
+
+    @MainActor func testEveryStateHasRoom() throws {
+        _ = NSApplication.shared
+        let app = App()
+        let field = Control(
+            node: AXUIElementCreateSystemWide(), role: "AXTextField", label: "Delivery note", canSet: true)
+        // An unconnected display, enough to show the controls that need one.
+        let display = try XCTUnwrap(class_createInstance(AlcoveDisplay.self, 0) as? AlcoveDisplay)
+        func states(_ title: String) -> [(String, Space)] {
+            let list: [(String, Space.Pending?, Phase, String)] = [
+                ("short approval", .act([Action(ref: "1", control: field, text: "Ada")]), .review, "x"),
+                ("long approval", .act([Action(ref: "1", control: field, text: long)]), .review, "x"),
+                ("join", .attach(previous: "x", label: "Codex"), .review, "x"),
+                ("question", .question("Which one?"), .waiting, "x"), ("long question", .question(long), .waiting, "x"),
+                ("working", nil, .working, long), ("paused", nil, .paused, "Paused by you"),
+                ("long pause", nil, .paused, long), ("unavailable", nil, .unavailable, long),
+            ]
+            return list.map { name, pending, phase, outcome in
+                let s = Space(Setup(name: title, task: long), owner: "me", label: "Claude Code for a long team name")
+                s.pending = pending
+                s.display = display
+                s.transition(phase, outcome)
+                return (name, s)
+            }
+        }
+        for (screen, layout) in screens {
+            for summoned in [nil, NSScreen.screens.first] {
+                app.summoned = summoned
+                for title in ["QA", "Checkout and delivery regression pass"] {
+                    for (state, s) in states(title) {
+                        for others in [0, 1, 7] {
+                            let active = [s] + (0..<others).map { Space(Setup(name: "Space \($0)"), owner: "me") }
+                            let p = Pane(.clear)
+                            p.frame.size = layout.body(.open).size
+                            app.inspector(p, s, active, layout)
+                            check(p, layout, "\(screen), \(state), \(others) others")
+                        }
+                        for mode in [IslandLayout.Mode.closed, .peek, .tall] {
+                            let p = Pane(.clear)
+                            p.frame.size = layout.body(mode).size
+                            app.spaceTab(p, s, 3, layout, mode != .closed)
+                            check(p, layout, "\(screen), \(state), \(mode)", open: false)
+                        }
+                    }
+                    let asking = Space(Setup(name: title, task: long), owner: "me", label: "Claude Code")
+                    asking.hint = "Safari"
+                    for request in [nil, asking] {
+                        let picker = WindowPicker(request)
+                        for problem in ["", long] {
+                            picker.problem = problem
+                            let p = Pane(.clear)
+                            p.frame.size = layout.body(.open).size
+                            app.form(p, picker, layout)
+                            check(p, layout, "\(screen), \(request == nil ? "new" : "request") form")
+                        }
+                    }
+                }
+            }
+            let p = Pane(.clear)
+            p.frame.size = layout.body(.closed).size
+            app.emptyTab(p, layout)
+            check(p, layout, "\(screen), empty", open: false)
+        }
+    }
+
+    @MainActor func testLongTextUnlocksOnlyAtTheEnd() {
+        let short = Passage("Set “Name” to “Ada”", 13, .white, width: 280, height: 100)
+        XCTAssertTrue(short.fits)
+        let passage = Passage(long, 13, .white, width: 280, height: 100)
+        XCTAssertFalse(passage.fits)
+        XCTAssertLessThanOrEqual(passage.frame.height, 100)
+        var finished = false
+        passage.finished = { finished = true }
+        passage.step(1)
+        XCTAssertFalse(finished)
+        passage.step(100)
+        XCTAssertTrue(finished)
+    }
+}
+
+/// The rules that keep the notch from losing replies or approving the wrong thing.
+final class NotchTests: XCTestCase {
+    @MainActor private func space(_ name: String, _ app: App) -> Space {
+        let s = Space(Setup(name: name, task: "Test"), owner: name, label: "Agent")
+        app.spaces.insert(s)
+        return s
+    }
+    @MainActor private func makeApp() throws -> App {
+        _ = NSApplication.shared
+        guard let screen = NSScreen.screens.first, IslandLayout(screen: screen) != nil else {
+            throw XCTSkip("Needs a screen")
+        }
+        let app = App()
+        app.showTab = true
+        return app
+    }
+
+    @MainActor func testDraftsSurviveOtherSpacesTabsAndClosing() throws {
+        let app = try makeApp()
+        defer { app.island?.hide() }
+        let other = space("Other", app)
+        other.pending = nil
+        let s = space("Research", app)
+        s.pending = .question("Which one?")
+        s.transition(.waiting, "Waiting")
+        app.renderIsland()
+        app.openIsland()
+        XCTAssertTrue(app.current === s)
+        app.reply?.stringValue = "The first"
+        other.pending = .question("And this?")
+        other.transition(.waiting, "Waiting")
+        app.renderIsland()
+        app.selected = other
+        app.renderIsland()
+        XCTAssertEqual(app.reply?.stringValue, "")
+        app.dismissIsland()
+        app.selected = s
+        app.peek = s
+        app.openIsland()
+        XCTAssertEqual(app.reply?.stringValue, "The first")
+        // A new question is not the old one.
+        s.access.change(.waiting)
+        app.renderIsland()
+        XCTAssertEqual(app.reply?.stringValue, "")
+    }
+
+    @MainActor func testOpeningFromAPeekShowsWhatWasPeeking() throws {
+        let app = try makeApp()
+        defer { app.island?.hide() }
+        let first = space("First", app)
+        let second = space("Second", app)
+        app.selected = second
+        app.peek = first
+        app.announced = [first.id: first.access.revision, second.id: second.access.revision]
+        app.openIsland()
+        XCTAssertTrue(app.current === first)
+        XCTAssertTrue(app.picker?.request === first)
+    }
+
+    @MainActor func testClosingForgetsTheApproval() throws {
+        let app = try makeApp()
+        defer { app.island?.hide() }
+        let s = space("Checkout", app)
+        s.pending = .attach(previous: nil, label: nil)
+        s.transition(.review, "Asked to join")
+        app.toggleIsland()
+        XCTAssertNotNil(app.islandApprove)
+        // Too soon after appearing to count as a decision.
+        app.islandApprove?()
+        XCTAssertNotNil(s.pending)
+        app.toggleIsland()
+        XCTAssertFalse(app.expanded)
+        XCTAssertNil(app.islandApprove)
+    }
+
+    @MainActor func testStartNeedsAChoice() throws {
+        let app = try makeApp()
+        defer { app.island?.hide() }
+        app.compose()
+        XCTAssertTrue(app.composing)
+        XCTAssertNil(app.islandApprove)
+        app.picker?.pick(.screen)
+        XCTAssertNotNil(app.islandApprove)
+        app.dismissIsland()
+        XCTAssertFalse(app.composing)
     }
 }

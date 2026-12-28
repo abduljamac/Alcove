@@ -57,6 +57,56 @@ func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular, mono: Bool = fals
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
 }
 
+/// Text that scrolls when it is too long for its space, and says when the last line has been on screen.
+@MainActor final class Passage: NSScrollView {
+    var finished: () -> Void = {}
+    private(set) var fits = true
+    private let copy = NSTextField(wrappingLabelWithString: "")
+    private let line: CGFloat
+
+    init(_ words: String, _ size: CGFloat, _ color: NSColor, width: CGFloat, height: CGFloat) {
+        let face = font(size)
+        line = ceil(face.ascender - face.descender + face.leading)
+        super.init(frame: .zero)
+        copy.stringValue = words
+        copy.font = face
+        copy.textColor = color
+        copy.isSelectable = false
+        let needed = ceil(
+            copy.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)).height)
+        fits = needed <= height
+        // Cut the last visible line in half, so it is plain that there is more.
+        let shown = fits ? needed : (floor(height / line - 0.5) + 0.5) * line
+        frame.size = NSSize(width: width, height: shown)
+        let page = Pane(.clear)
+        page.frame = NSRect(x: 0, y: 0, width: width, height: needed)
+        page.put(copy, 0, 0, width, needed)
+        drawsBackground = false
+        documentView = page
+        hasVerticalScroller = !fits
+        scrollerStyle = .overlay
+        verticalScrollElasticity = fits ? .none : .allowed
+        contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(moved), name: NSView.boundsDidChangeNotification, object: contentView)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil && !fits { flashScrollers() }
+    }
+    func step(_ by: Int) {
+        guard let page = documentView else { return }
+        let end = max(0, page.frame.height - contentView.bounds.height)
+        let y = min(end, max(0, contentView.bounds.minY + CGFloat(by) * line * 3))
+        contentView.scroll(to: NSPoint(x: 0, y: y))
+        reflectScrolledClipView(contentView)
+    }
+    @objc private func moved() {
+        if let page = documentView, contentView.bounds.maxY >= page.frame.height - 3 { finished() }
+    }
+}
+
 class Pane: NSView {
     override var isFlipped: Bool { true }
     init(_ color: NSColor = .night, radius: CGFloat = 0, border: NSColor? = nil) {

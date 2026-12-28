@@ -1,15 +1,19 @@
 SHELL = /bin/bash
 SWIFT_FLAGS ?=
+VERSION ?=
+BUILD = swift build -c release -debug-info-format none $(SWIFT_FLAGS)
 APP = .build/Alcove.app
 CONTENTS = $(APP)/Contents
-.PHONY: app run test benchmark
+.PHONY: app run install dist test benchmark mcp-config
 
 app:
-	swift build -c release -debug-info-format none $(SWIFT_FLAGS)
+	$(BUILD)
 	mkdir -p $(CONTENTS)/MacOS $(CONTENTS)/Resources
 	cp Assets/Info.plist $(CONTENTS)
+	$(if $(VERSION),plutil -replace CFBundleShortVersionString -string "$(VERSION)" $(CONTENTS)/Info.plist)
+	$(if $(VERSION),plutil -replace CFBundleVersion -string "$(firstword $(subst -, ,$(VERSION)))" $(CONTENTS)/Info.plist)
 	cp Assets/Mark.svg $(CONTENTS)/Resources/
-	cp .build/release/{AlcoveApp,alcove} $(CONTENTS)/MacOS/
+	bin="$$($(BUILD) --show-bin-path)" && cp "$$bin"/{AlcoveApp,alcove} $(CONTENTS)/MacOS/
 	sips -s format icns Assets/AppIcon.png --out $(CONTENTS)/Resources/Alcove.icns >/dev/null
 	codesign --force --sign - $(CONTENTS)/MacOS/alcove
 	codesign --force --sign - $(APP)
@@ -18,15 +22,23 @@ app:
 run: app
 	open $(APP)
 
+# Universal build, zipped with a checksum for install.sh.
+dist:
+	$(MAKE) app SWIFT_FLAGS="--arch arm64 --arch x86_64"
+	cd .build && ditto -ck --keepParent Alcove.app Alcove.zip && shasum -a 256 Alcove.zip > Alcove.zip.sha256
+
+# Build from source and install it the way a release installs.
+install: dist
+	ALCOVE_RELEASE_URL="file://$(CURDIR)/.build" ./install.sh
+
 test:
-	swift test $(SWIFT_FLAGS)
+	swift test --parallel $(SWIFT_FLAGS)
 
 benchmark: app
-	python3 Scripts/benchmark.py .build/release/alcove
+	python3 Scripts/benchmark.py $(CONTENTS)/MacOS/alcove
 
-.PHONY: mcp-config
 mcp-config:
 	@helper="$$HOME/Applications/Alcove.app/Contents/MacOS/alcove"; \
-	if [ ! -x "$$helper" ]; then helper="$(CONTENTS)/MacOS/alcove"; fi; \
+	if [ ! -x "$$helper" ]; then helper="$(CURDIR)/$(CONTENTS)/MacOS/alcove"; fi; \
 	if [ ! -x "$$helper" ]; then echo "Build or install Alcove first." >&2; exit 1; fi; \
-	python3 -c 'import json, os, sys; print(json.dumps({"mcpServers":{"alcove":{"command":os.path.abspath(sys.argv[1]),"args":["mcp"]}}}, indent=2))' "$$helper"
+	"$$helper" config

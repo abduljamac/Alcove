@@ -18,11 +18,13 @@ struct Setup {
 @MainActor final class Space {
     enum Pending {
         case start
-        case attach(String)
-        case action(Control, String?)
+        /// A new agent wants in. Keeps the current one, so a denial changes nothing.
+        case attach(previous: String?, label: String?)
+        case act([Action])
         case question(String)
     }
-    let id = UUID().uuidString.lowercased()
+    /// Short, because agents repeat it in every call. Ownership is what grants access.
+    let id = String(UUID().uuidString.prefix(8).lowercased())
     var setup: Setup
     var access: Access
     var lifetime = Lifetime()
@@ -32,35 +34,57 @@ struct Setup {
     var displayID: CGDirectDisplayID? { display?.identifier }
     let preview = PreviewHub()
     var controls: [String: Control] = [:]
+    var round = 0
+    var waiters: [Waiter] = []
+    var label: String?
+    var hint = ""
     var busy = false
     var helping = false
     var log: [(Date, String)] = []
     var outcome = ""
     var agent: String {
-        guard let owner = access.owner else { return "Local Space" }
-        return owner.hasPrefix("mcp-")
-            ? "MCP  ·  " + owner.dropFirst(4).prefix(6) : "CLI  ·  " + owner.dropFirst(4).prefix(18)
+        guard access.owner != nil else { return "No agent" }
+        return label.flatMap { $0.isEmpty ? nil : $0 } ?? "Agent"
     }
     var title: String { setup.name }
     var displayTitle: String {
         if let displayID { return "Display \(displayID)  ·  \(setup.mode.title)" }
         return setup.mode.title
     }
-    var status: String { [id, title, phase.rawValue, outcome].joined(separator: " | ") }
+    /// What an agent sees. Always ends with what to do next.
+    func report(_ note: String = "", next: String? = nil) -> String {
+        var lines = ["id: \(id)", "space: \(title)", "state: \(phase.rawValue.lowercased())"]
+        let detail = note.isEmpty ? outcome : note
+        if !detail.isEmpty { lines.append("detail: " + detail) }
+        lines.append("next: " + (next ?? phase.next))
+        return lines.joined(separator: "\n")
+    }
     var requestText: String {
         switch pending {
-        case .start: return "\(agent) requests a window for “\(setup.task)”"
-        case .attach(let owner): return "\(owner) requests access to the assigned window."
-        case .action(let control, let value):
-            let label = control.label.isEmpty ? control.role : control.label
-            if let value { return "Replace the text in “\(label)” with:\n\(value)" }
-            return "Press “\(label)” in \(setup.target?.name ?? title)?"
+        case .start: return setup.task
+        case .attach(let previous, _):
+            return previous == nil
+                ? "\(agent) wants to work in this Space." : "\(agent) wants to take over this Space."
+        case .act(let steps):
+            if steps.count == 1 { return steps[0].summary }
+            return steps.enumerated().map { "\($0 + 1). \($1.summary)" }.joined(separator: "\n")
         case .question(let question): return question
         case nil: return outcome
         }
     }
-    init(_ setup: Setup, owner: String? = nil) {
+    /// One line that follows the Space's name.
+    var headline: String {
+        switch pending {
+        case .start: return hint.isEmpty ? "wants a window" : "wants a \(hint) window"
+        case .attach: return "has an agent asking to join"
+        case .act(let steps): return "wants to " + brief(steps)
+        case .question(let question): return question
+        case nil: return outcome
+        }
+    }
+    init(_ setup: Setup, owner: String? = nil, label: String? = nil) {
         self.setup = setup
+        self.label = label
         access = Access(owner)
         if owner != nil { pending = .start }
         note(owner == nil ? "Ready to start" : "Waiting for approval in Alcove")
@@ -72,9 +96,17 @@ struct Setup {
     }
     func transition(_ next: Phase, _ message: String) {
         access.change(next)
-        controls.removeAll()
+        // The user may change the window in any other state, so what the agent saw no longer counts.
+        if ![.review, .waiting, .working].contains(next) { controls.removeAll() }
         note(message)
     }
+}
+
+/// A reply held until the user decides.
+struct Waiter {
+    let id = UUID()
+    let command: String
+    let send: (Reply) -> Void
 }
 
 @MainActor final class Spaces {
@@ -118,11 +150,14 @@ struct Setup {
             timer.tolerance = 2
             self.timer = timer
         }
+        for s in all where !s.waiters.isEmpty { settle(s) }
         changed()
     }
-    private func check() {
+    func check() {
         for s in active {
-            if s.lifetime.expired(at: Date()) {
+            // Never take a window away while the user is using it, or count time spent waiting for them.
+            if s.helping { continue }
+            if s.lifetime.expired(at: Date(), idling: s.phase == .working && s.access.owner != nil) {
                 stop(s, "Time limit reached")
                 continue
             }
@@ -136,6 +171,24 @@ struct Setup {
                 pause(s, "Accessibility permission needed")
             }
         }
+    }
+    /// Windows that can be assigned. Asking every app takes a moment, so it happens in the background.
+    func windows(_ done: @escaping ([WindowTarget]) -> Void) {
+        let used = Set(active.compactMap { $0.setup.target?.id })
+        DispatchQueue.global(qos: .userInitiated).async {
+            let list = WindowTarget.available().filter { !used.contains($0.id) }
+            DispatchQueue.main.async { done(list) }
+        }
+    }
+    func freeName(for target: WindowTarget?) -> String {
+        let base = String((target?.app.localizedName ?? "Screen").prefix(40))
+        let taken = Set(active.map { $0.title.lowercased() })
+        return ([base] + (2...9).map { "\(base) \($0)" }).first { !taken.contains($0.lowercased()) } ?? base
+    }
+    func remove(_ s: Space) {
+        guard s.display == nil, s.phase.terminal else { return }
+        all.removeAll { $0 === s }
+        changed()
     }
     func insert(_ s: Space) {
         all.insert(s, at: 0)
@@ -152,7 +205,7 @@ struct Setup {
         else { throw Problem("Choose a unique Space name.") }
         if let requested {
             guard case .start = requested.pending, setup.target != nil else {
-                throw Problem("An agent needs an assigned window.")
+                throw Problem("This request has already been answered.")
             }
         }
         if let target = setup.target, active.contains(where: { $0.setup.target?.id == target.id }) {
@@ -200,21 +253,22 @@ struct Setup {
                 throw Problem("Couldn’t get a separate display at \(setup.mode.title) / \(setup.scale)×.")
             }
             if let target = setup.target {
-                try target.place(on: id)
+                try await target.run { try target.place(on: id) }
                 try? await Task.sleep(nanoseconds: 300_000_000)
                 guard s.phase == .starting else { return }
-                try target.verify(id)
+                try await target.run { try target.verify(id) }
+                guard s.phase == .starting else { return }
             }
             s.preview.display = id
-            s.transition(.working, setup.target == nil ? "Monitor connected" : "Assigned window ready")
+            s.transition(.working, setup.target == nil ? "Screen connected" : "Window ready")
             update()
         } catch { stop(s, String(describing: error), end: .failed) }
     }
     func stop(_ s: Space, _ reason: String = "Space stopped", end: Phase = .stopped, force: Bool = false) {
         s.pending = nil
         s.controls.removeAll()
-        if s.display != nil, let target = s.setup.target, !target.restore(), !force {
-            s.transition(.unavailable, "Could not restore the window. Move it back manually, then retry cleanup.")
+        if s.display != nil, let target = s.setup.target, !target.restore(from: s.displayID), !force {
+            s.transition(.unavailable, "Could not move the window back. Drag it to your screen, then try again.")
             s.lifetime = Lifetime(idle: 0, maximum: 0)
             update()
             return
@@ -222,6 +276,7 @@ struct Setup {
         s.preview.stop()
         s.display = nil
         s.setup.target = nil
+        s.helping = false
         s.transition(end, reason)
         update()
     }
@@ -232,7 +287,7 @@ struct Setup {
     }
     func pause(_ s: Space, _ reason: String = "Paused by you") {
         guard s.display != nil, [.working, .review, .waiting].contains(s.phase) else { return }
-        if case .attach = s.pending { s.access.bind(nil) }
+        if case .attach(let previous, let label) = s.pending { s.rebind(previous, label) }
         s.pending = nil
         s.transition(.paused, reason)
         update()
@@ -249,25 +304,36 @@ struct Setup {
         update()
     }
     func resume(_ s: Space) {
-        guard let id = s.displayID, s.phase == .paused else { return }
-        do {
-            if s.preview.problem != nil && !CGPreflightScreenCaptureAccess() {
-                throw Problem("Allow Screen Recording first, then reopen Alcove if prompted.")
-            }
-            guard CGDisplayIsActive(id) != 0, CGDisplayIsInMirrorSet(id) == 0, CGMainDisplayID() != id else {
-                throw Problem("The virtual display is unavailable.")
-            }
-            if s.helping, let target = s.setup.target {
-                try target.place(on: id, remember: false)
+        guard let id = s.displayID, s.phase == .paused, !s.busy else { return }
+        s.busy = true
+        Task { [weak self] in
+            defer { self?.update() }
+            do {
+                if s.preview.problem != nil && !CGPreflightScreenCaptureAccess() {
+                    throw Problem("Allow Screen Recording first, then reopen Alcove if prompted.")
+                }
+                guard CGDisplayIsActive(id) != 0, CGDisplayIsInMirrorSet(id) == 0, CGMainDisplayID() != id else {
+                    throw Problem("The virtual display is unavailable.")
+                }
+                if let target = s.setup.target {
+                    if s.helping {
+                        try await target.run { try target.place(on: id, remember: false) }
+                        try? await Task.sleep(nanoseconds: 300_000_000)
+                    }
+                    try await target.run { try target.verify(id) }
+                }
+                s.busy = false
+                guard s.phase == .paused else { return }
                 s.helping = false
+                s.preview.display = id
+                s.preview.retry()
+                s.lifetime.lastUse = Date()
+                s.transition(.working, "Resumed by you")
+            } catch {
+                s.busy = false
+                s.note(String(describing: error))
             }
-            try s.setup.target?.verify(id)
-            s.preview.display = id
-            s.preview.retry()
-            s.lifetime.lastUse = Date()
-            s.transition(.working, "Resumed by you")
-        } catch { s.note(String(describing: error)) }
-        update()
+        }
     }
     func decide(_ s: Space, allow: Bool, answer: String = "") {
         guard let pending = s.pending else { return }
@@ -275,27 +341,62 @@ struct Setup {
         s.lifetime.lastUse = Date()
         switch pending {
         case .start:
-            stop(s, "Request denied")
+            stop(s, "The user said no to this request.")
             return
-        case .attach:
-            if !allow { s.access.bind(nil) }
-            s.transition(.working, allow ? "Agent connected" : "Connection denied")
+        case .attach(let previous, let label):
+            if !allow { s.rebind(previous, label) }
+            s.transition(.working, allow ? "\(s.agent) joined" : "The user said no to a new agent")
         case .question:
-            s.transition(.working, allow ? "Answer: " + answer : "User declined to answer")
-        case .action(let item, let value):
-            s.transition(.working, "Action denied")
-            if allow { apply(s, item, value) }
+            s.transition(.working, allow ? "Answer: " + answer : "The user chose not to answer")
+        case .act(let steps):
+            if allow {
+                s.transition(.working, "Approved: " + s.brief(steps))
+                apply(s, steps)
+            } else {
+                s.transition(.working, "The user said no: " + s.brief(steps))
+            }
         }
         update()
     }
-    func apply(_ s: Space, _ item: Control, _ value: String?) {
+    /// The target app can be slow, so this never blocks the interface.
+    func apply(_ s: Space, _ steps: [Action]) {
         guard let display = s.displayID, let target = s.setup.target else { return }
-        s.controls.removeAll()
-        do {
-            try target.perform(item, value: value, display: display)
-            s.note(
-                value == nil ? "Press accepted. Inspect to verify." : "Field update accepted. Inspect to verify.")
+        s.busy = true
+        let pressed = steps.contains { $0.text == nil }
+        Task { [weak self] in
+            do {
+                let (note, lengths) = try await target.run { try target.perform(steps, display: display) }
+                s.note([s.brief(steps, done: true), note].filter { !$0.isEmpty }.joined(separator: ". "))
+                for (ref, length) in lengths {
+                    s.controls[ref]?.length = length
+                    s.controls[ref]?.seen = true
+                }
+            } catch let lost as WindowLost {
+                s.busy = false
+                self?.pause(s, String(describing: lost))
+            } catch {
+                s.note(String(describing: error))
+            }
+            // A press can change everything, so earlier refs stop working.
+            if pressed { s.controls.removeAll() }
             s.lifetime.lastUse = Date()
-        } catch { s.transition(.paused, String(describing: error)) }
+            s.busy = false
+            self?.update()
+        }
+    }
+}
+
+extension Space {
+    func rebind(_ owner: String?, _ name: String?) {
+        access.bind(owner)
+        label = name
+        controls.removeAll()
+    }
+    /// Either one press or a list of edits.
+    func brief(_ steps: [Action], done: Bool = false) -> String {
+        guard let first = steps.first else { return "" }
+        if first.text == nil { return (done ? "Pressed" : "press") + " “\(first.control.name)”" }
+        let what = steps.count == 1 ? "“\(first.control.name)”" : "\(steps.count) fields"
+        return (done ? "Set " : "set ") + what
     }
 }

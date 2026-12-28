@@ -15,15 +15,18 @@ import AppKit
     private let targets = NSPopUpButton()
     private let idle = NSPopUpButton()
     private let maximum = NSPopUpButton()
-    private let snapshots = NSButton(checkboxWithTitle: "Allow window snapshots", target: nil, action: nil)
+    private let snapshots = NSButton(checkboxWithTitle: "Let the agent take pictures of the window", target: nil, action: nil)
     private let confirm = NSButton(
-        checkboxWithTitle: "Ask me before each press or text change", target: nil, action: nil)
+        checkboxWithTitle: "Ask me before the agent changes anything", target: nil, action: nil)
     private let finish = NSButton(
-        checkboxWithTitle: "Restore window and stop when the task finishes", target: nil, action: nil)
+        checkboxWithTitle: "Give the window back when the agent finishes", target: nil, action: nil)
     private let warning = NSTextField(wrappingLabelWithString: "")
     private var windows = [WindowTarget]()
-    init(_ spaces: Spaces, request: Space?) {
+    private var loading = false
+    private var chosen: CGWindowID?
+    init(_ spaces: Spaces, request: Space?, chosen: WindowTarget? = nil) {
         self.spaces = spaces
+        self.chosen = chosen?.id
         self.request = request
         setup = request?.setup ?? Setup()
         sheet.title = "New Space"
@@ -31,11 +34,11 @@ import AppKit
         sheet.backgroundColor = .panel
         sheet.isReleasedWhenClosed = false
         name.stringValue = setup.name
-        name.placeholderString = "e.g. Research"
+        name.placeholderString = "Named after the window if left empty"
         name.isEditable = request == nil
         task.stringValue = setup.task
         task.isEditable = request == nil
-        task.placeholderString = "What will the agent work on?"
+        task.placeholderString = "Optional. What will the agent work on?"
         task.cell?.wraps = true
         task.toolTip = setup.task
         for field in [name, task] {
@@ -61,7 +64,7 @@ import AppKit
         warning.font = font(12)
     }
     func show(on parent: NSWindow) {
-        draw(0)
+        draw()
         parent.beginSheet(sheet) { [self] _ in
             sheet.orderOut(nil)
             sheet.contentView = nil
@@ -70,154 +73,91 @@ import AppKit
     private func close() { sheet.sheetParent?.endSheet(sheet) }
     private func refreshTargets() {
         let old = targets.title
+        let none = request == nil ? "No window, screen only" : "Choose a window…"
         windows.removeAll()
         targets.removeAllItems()
-        targets.addItem(withTitle: request == nil ? "Virtual screen only" : "Select a window…")
+        targets.addItem(withTitle: none)
         targets.isEnabled = AXIsProcessTrusted()
         guard targets.isEnabled else { return }
-        let used = Set(spaces.active.compactMap { $0.setup.target?.id })
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let list = WindowTarget.available().filter { !used.contains($0.id) }
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                windows = list
-                targets.removeAllItems()
-                targets.addItem(withTitle: request == nil ? "Virtual screen only" : "Select a window…")
-                for window in list { targets.addItem(withTitle: "\(window.name)  (#\(window.id))") }
-                if targets.itemTitles.contains(old) { targets.selectItem(withTitle: old) }
+        loading = true
+        spaces.windows { [weak self] list in
+            guard let self else { return }
+            loading = false
+            windows = list
+            for window in list { targets.addItem(withTitle: "\(window.name)  (#\(window.id))") }
+            if let i = list.firstIndex(where: { $0.id == self.chosen }) {
+                targets.selectItem(at: i + 1)
+                chosen = nil
+            } else if targets.itemTitles.contains(old) {
+                targets.selectItem(withTitle: old)
+            } else if let i = list.firstIndex(where: { $0.matches(self.request?.hint ?? "") }) {
+                targets.selectItem(at: i + 1)
             }
         }
     }
-    private func draw(_ step: Int) {
+    private func draw() {
         let p = Pane(.panel)
         sheet.contentView = p
-        warning.stringValue = ""
-        p.chip("0\(step+1)", 24, 16, 34, .mint)
-        p.text(["Set the desktop", "Assign the work", "Review & start"][step], 69, 12, 360, 23, .warm, .semibold)
-        p.put(warning, 24, 470, 432, 34)
-        p.button(step == 0 ? "Cancel" : "Back", 24, 514, 90, 36, .raised, .warm) { [weak self] in
-            if step == 0 { self?.close() } else { self?.draw(step - 1) }
-        }
-        let next = p.button(
-            ["Continue  →", "Review Space  →", "＋  Start Space"][step], 294, 514, 162, 36,
-            step == 2 ? .mint : .warm, .night
-        ) { [weak self] in
-            self?.advance(step)
-        }
-        next.keyEquivalent = "\r"
-        switch step {
-        case 0:
-            p.text("This Mac    /    Your existing login", 24, 63, 432, 12, .stone, mono: true)
-            p.text("Space name", 24, 107, 432, 13, .stone)
-            p.put(name, 24, 131, 432, 36)
-            p.text("Resolution", 24, 190, 220, 13, .stone)
-            p.put(mode, 21, 212, 216, 36)
-            p.text("Scaling", 246, 190, 205, 13, .stone)
-            p.put(scale, 243, 212, 216, 36)
-            let strip = p.box(24, 276, 432, 114, .surface, 12, nil)
-            for i in 0...1 {
-                let x = CGFloat(i * 210 + 12)
-                let tile = strip.box(
-                    x, 12, 198, 90, i == 1 ? .mint.withAlphaComponent(0.08) : .raised, 9, i == 1 ? .mint : .edge)
-                let image = NSImageView()
-                image.image = NSImage(
-                    systemSymbolName: i == 0 ? "laptopcomputer" : "display", accessibilityDescription: nil)
-                image.contentTintColor = i == 1 ? .mint : .stone
-                image.imageScaling = .scaleProportionallyUpOrDown
-                tile.put(image, 80, 16, 38, 30)
-                tile.text(
-                    i == 0 ? "Your screen" : "New Space", 6, 57, 186, 12, i == 1 ? .mint : .stone, center: true)
-            }
-            p.text(
-                "Virtual monitors are experimental on macOS. At 2×, the display has four times as many pixels.",
-                24, 409, 432, 13, .amber, lines: 3)
-            if request == nil { sheet.makeFirstResponder(name) }
-        case 1:
-            p.text(
-                request?.agent ?? "Attach an existing agent via MCP or the CLI", 24, 58, 432, 13, .mint, .medium)
-            p.text("Task", 24, 94, 432, 12, .stone)
-            p.put(task, 24, 114, 432, 58)
-            p.text("Existing app window", 24, 186, 340, 12, .stone)
-            p.put(targets, 21, 206, 353, 35)
-            p.button("Refresh", 378, 207, 78, 32) { [weak self] in self?.draw(1) }
-            refreshTargets()
-            if !AXIsProcessTrusted() {
-                p.button("Allow Accessibility, then refresh", 24, 246, 285, 28, .raised, .amber) { privacy(false) }
-            } else {
-                p.text("Use a spare window. Its content will be shared with the agent.", 24, 249, 435, 12, .stone)
-            }
-            p.text("Idle timeout", 24, 285, 190, 12, .stone)
-            p.text("Maximum duration", 246, 285, 200, 12, .stone)
-            p.put(idle, 21, 303, 216, 36)
-            p.put(maximum, 243, 303, 216, 36)
-            p.put(confirm, 24, 355, 430, 22)
-            p.put(snapshots, 24, 388, 430, 22)
-            p.put(finish, 24, 421, 432, 22)
-        default:
-            p.text(setup.name, 24, 63, 432, 21, .warm, .semibold)
-            let fields = [
-                ("Display", "\(setup.mode.title)  ·  \(setup.scale)×"),
-                ("Agent", request?.agent ?? "Connect after start"),
-                ("Window", targets.title),
-                ("Lifetime", "Idle \(idle.title.lowercased())  ·  Max \(maximum.title.lowercased())"),
-                (
-                    "Agent access",
-                    setup.target == nil
-                        ? "None"
-                        : (setup.confirm ? "Review each action" : "Automatic actions")
-                            + (setup.snapshots ? " + images" : " · no images")
-                ),
-            ]
-            for (i, pair) in fields.enumerated() {
-                let y = 110 + CGFloat(i) * 32
-                p.text(pair.0, 24, y, 113, 12, .stone)
-                p.text(pair.1, 139, y, 317, 13, i == 4 ? .mint : .warm)
-            }
-            let notice = p.box(24, 281, 432, 110, .surface)
-            let body =
-                setup.target == nil
-                ? "This Space is a monitor only. Select a window to enable agent access."
-                : "The agent can read accessible content in this window. Apps, files and logins are shared. Some apps may take focus. Use only with a trusted agent."
-            notice.text(body, 15, 15, 402, 13, .warm, lines: 4)
-            notice.text("On stop, Alcove keeps apps open and restores the window.", 15, 83, 402, 12, .stone)
-            if !CGPreflightScreenCaptureAccess() {
-                p.button("Allow Screen Recording for previews", 24, 409, 278, 34, .raised, .amber) {
-                    privacy(true)
-                }
-            } else {
-                p.text("Screen Recording available", 24, 418, 425, 13, .mint)
-            }
-        }
-    }
-    private func advance(_ step: Int) {
-        if step == 0 {
-            setup.name = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !setup.name.isEmpty else {
-                warning.stringValue = "Enter a Space name."
-                return
-            }
-            setup.mode = Mode.all[mode.indexOfSelectedItem]
-            setup.scale = scale.indexOfSelectedItem + 1
-            draw(1)
-        } else if step == 1 {
-            let i = targets.indexOfSelectedItem - 1
-            setup.target = windows.indices.contains(i) ? windows[i] : nil
-            if request != nil && setup.target == nil {
-                warning.stringValue = "Select a window for this agent."
-                return
-            }
-            setup.task = task.stringValue
-            setup.confirm = confirm.state == .on
-            setup.snapshots = snapshots.state == .on
-            setup.autoStop = finish.state == .on
-            setup.idle = [15, 30, 60, 0][idle.indexOfSelectedItem]
-            setup.maximum = [60, 120, 240, 0][maximum.indexOfSelectedItem]
-            draw(2)
+        let w: CGFloat = 432
+        p.text(request == nil ? "New Space" : "\(setup.name) \(request!.headline)", 24, 14, w, 21, .warm, .semibold)
+        p.text(request?.agent ?? "Give an agent one of your windows, or just add a screen.", 24, 46, w, 12.5, .stone)
+
+        p.text("Window", 24, 78, 200, 12, .stone)
+        p.put(targets, 21, 96, 353, 32)
+        p.button("Refresh", 378, 97, 78, 30) { [weak self] in self?.refreshTargets() }
+        if !AXIsProcessTrusted() {
+            p.button("Allow Accessibility to choose a window", 24, 132, 290, 26, .raised, .amber) { privacy(false) }
         } else {
-            do {
-                try spaces.create(setup, requested: request)
-                close()
-            } catch { warning.stringValue = String(describing: error) }
+            p.text("The agent can read and use this window. Your apps and logins are shared.", 24, 134, w, 12, .stone)
         }
+        p.text("Name", 24, 168, 200, 12, .stone)
+        p.put(name, 24, 186, w, 32)
+        p.text("Task", 24, 230, 200, 12, .stone)
+        p.put(task, 24, 248, w, 48)
+
+        for (i, (title, popup)) in [
+            ("Resolution", mode), ("Scaling", scale), ("Stop when idle for", idle), ("Stop after", maximum),
+        ].enumerated() {
+            let x: CGFloat = i % 2 == 0 ? 24 : 246
+            let y: CGFloat = i < 2 ? 310 : 370
+            p.text(title, x, y, 200, 12, .stone)
+            p.put(popup, x - 3, y + 17, 216, 32)
+        }
+        p.put(confirm, 24, 434, w, 20)
+        p.put(snapshots, 24, 460, w, 20)
+        p.put(finish, 24, 486, w, 20)
+        p.put(warning, 24, 512, w, 32)
+        p.button("Cancel", 24, 550, 90, 34) { [weak self] in self?.close() }.keyEquivalent = "\u{1b}"
+        p.button("Start Space", 326, 550, 130, 34, .mint, .night) { [weak self] in self?.start() }
+            .keyEquivalent = "\r"
+        refreshTargets()
+        if request == nil { sheet.makeFirstResponder(name) }
+    }
+    private func start() {
+        // The list loads in the background. Never read "nothing chosen" from an unfinished list.
+        guard !loading else {
+            warning.stringValue = "Still finding your windows. Try again in a moment."
+            return
+        }
+        let i = targets.indexOfSelectedItem - 1
+        setup.target = windows.indices.contains(i) ? windows[i] : nil
+        guard request == nil || setup.target != nil else {
+            warning.stringValue = "Choose a window for this agent."
+            return
+        }
+        let typed = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        setup.name = typed.isEmpty ? spaces.freeName(for: setup.target) : typed
+        setup.task = task.stringValue
+        setup.mode = Mode.all[mode.indexOfSelectedItem]
+        setup.scale = scale.indexOfSelectedItem + 1
+        setup.confirm = confirm.state == .on
+        setup.snapshots = snapshots.state == .on
+        setup.autoStop = finish.state == .on
+        setup.idle = [15, 30, 60, 0][idle.indexOfSelectedItem]
+        setup.maximum = [60, 120, 240, 0][maximum.indexOfSelectedItem]
+        do {
+            try spaces.create(setup, requested: request)
+            close()
+        } catch { warning.stringValue = String(describing: error) }
     }
 }

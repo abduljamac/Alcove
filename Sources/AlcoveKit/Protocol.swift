@@ -17,6 +17,16 @@ public enum Phase: String, Codable {
     case unavailable = "Unavailable"
     public var permitsAgent: Bool { self == .working }
     public var terminal: Bool { [.completed, .failed, .stopped].contains(self) }
+    /// What an agent should do about it.
+    public var next: String {
+        switch self {
+        case .review, .waiting, .starting: return "Call status. It returns when the user has decided."
+        case .working: return "Call inspect to read the window."
+        case .paused: return "The user has paused you. Call status to wait until they resume."
+        case .unavailable: return "The user has to fix this in Alcove. Stop here and tell them."
+        case .completed, .failed, .stopped: return "This Space has ended. Call start if you need another."
+        }
+    }
 }
 
 public struct Mode: Equatable {
@@ -40,74 +50,139 @@ public struct PreviewSpec: Equatable {
 
 public struct ToolDefinition {
     public let name, help: String
-    public let keys: [String]
-    public init(_ name: String, _ help: String, _ keys: String...) {
+    /// In the order the CLI takes them. A trailing "?" marks an optional argument.
+    public let required, optional: [String]
+    public var keys: [String] { required + optional }
+    init(_ name: String, _ help: String, _ keys: String...) {
         self.name = name
         self.help = help
-        self.keys = keys
+        required = keys.filter { !$0.hasSuffix("?") }
+        optional = keys.filter { $0.hasSuffix("?") }.map { String($0.dropLast()) }
     }
     public static let all = [
         ToolDefinition(
             "start",
-            "Request a new Space. The user selects an existing window in Alcove. Poll status with the returned id until Working.",
-            "name", "task"),
+            "Ask the user for a window to work in. Waits for their answer, then returns its contents. Use the name of a running Space to ask to join it.",
+            "name", "task", "app?"),
         ToolDefinition(
-            "attach", "Request access to an existing user-created Space by name. Requires approval in Alcove.",
-            "name"),
-        ToolDefinition("list", "List this client's Spaces, including requests."),
-        ToolDefinition(
-            "status", "Read status, approval outcome or the user's latest answer. Does not extend idle time.", "id"
-        ),
-        ToolDefinition(
-            "inspect",
-            "Read accessible elements in the assigned window. Use returned refs before the next inspection.", "id"),
-        ToolDefinition(
-            "snapshot", "Capture the assigned window only, when enabled by the user. Returns a PNG.", "id"),
-        ToolDefinition(
-            "press", "Request AXPress on a named control. Check status for the result, then inspect again.", "id",
-            "ref"),
+            "inspect", "Read the window as an outline. Items you can act on end with a [ref].", "id?"),
+        ToolDefinition("read", "Read the full text of one item that inspect shortened.", "ref", "id?"),
         ToolDefinition(
             "set",
-            "Replace the value of one accessible text field. Never supply credentials. Check status before continuing.",
-            "id", "ref", "value"),
+            "Replace the text in one or more fields. Waits for the user to approve the list. Refs stay valid.",
+            "fields", "id?"),
         ToolDefinition(
-            "ask", "Pause this Space to ask the user a question. Poll status for their answer.", "id", "question"),
-        ToolDefinition("pause", "Pause this agent. The user resumes it from Alcove.", "id"),
-        ToolDefinition("finish", "Report completion and apply the user's cleanup preference.", "id", "summary"),
-        ToolDefinition("stop", "End this Space and restore its window, keeping the app open.", "id"),
+            "press",
+            "Press one control. Waits for the user to approve, then returns the updated window. Older refs stop working.",
+            "ref", "id?"),
+        ToolDefinition("snapshot", "Get a PNG of the window, if the user allowed images.", "id?"),
+        ToolDefinition("ask", "Ask the user a question. Waits for the answer.", "question", "id?"),
+        ToolDefinition(
+            "status", "Check on a Space. Waits while the user is deciding. Without an id, lists all of yours.",
+            "id?"),
+        ToolDefinition("finish", "End the Space and give the user their window back.", "summary", "id?"),
+    ]
+    private static let hints = [
+        "id": "Space id. Leave out if you have only one.",
+        "name": "Short name for the job, such as Checkout.",
+        "task": "What you will do, in one sentence the user can judge.",
+        "app": "App or window title to suggest, such as Safari.",
+        "ref": "A ref from the latest inspect, such as 2.7.",
     ]
     public var schema: [String: Any] {
-        let props = Dictionary(uniqueKeysWithValues: keys.map { ($0, ["type": "string"]) })
+        var props = [String: Any]()
+        for key in keys {
+            var entry: [String: Any] = ["type": "string"]
+            if let hint = Self.hints[key] { entry["description"] = hint }
+            props[key] = entry
+        }
+        if keys.contains("fields") {
+            props["fields"] =
+                [
+                    "type": "array", "minItems": 1, "maxItems": Field.limit,
+                    "items": [
+                        "type": "object", "required": ["ref", "text"], "additionalProperties": false,
+                        "properties": [
+                            "ref": ["type": "string"],
+                            "text": ["type": "string", "description": "Replaces everything in the field."],
+                        ] as [String: Any],
+                    ] as [String: Any],
+                ] as [String: Any]
+        }
         return [
             "name": "alcove_" + name, "description": help,
             "inputSchema": [
-                "type": "object", "properties": props, "required": keys, "additionalProperties": false,
+                "type": "object", "properties": props, "required": required, "additionalProperties": false,
             ] as [String: Any],
         ]
     }
 }
 
+/// One edit. Presses are separate, so the user sees the filled window before approving one.
+public struct Field: Equatable {
+    public static let limit = 12
+    public let ref, text: String
+    public init(ref: String, text: String) {
+        self.ref = ref
+        self.text = text
+    }
+    /// Accepts the JSON an agent sends, and explains exactly what is wrong with it.
+    public static func parse(_ json: String) throws -> [Field] {
+        guard let list = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]],
+            !list.isEmpty
+        else { throw Problem(#"fields must be a list such as [{"ref":"1.4","text":"Ada"}]."#) }
+        guard list.count <= limit else { throw Problem("Set at most \(limit) fields at a time.") }
+        let fields = try list.enumerated().map { i, item in
+            guard let ref = item["ref"] as? String, !ref.isEmpty, let text = item["text"] as? String,
+                item.count == 2
+            else { throw Problem("Field \(i + 1) needs exactly a ref and text. Use press for buttons.") }
+            return Field(ref: ref, text: text)
+        }
+        guard Set(fields.map(\.ref)).count == fields.count else { throw Problem("Use each ref once.") }
+        return fields
+    }
+}
+
 public struct Request: Codable {
+    /// `client` proves ownership and is never shown. `label` is the name the agent gives itself.
     public let client, command: String
+    public let label: String?
     public let arguments: [String: String]
-    public init(_ client: String, _ command: String, _ args: [String: String]) throws {
+    public init(_ client: String, _ command: String, _ args: [String: String], label: String? = nil) throws {
         self.client = client
         self.command = command
+        self.label = label.map { String($0.filter { !$0.isNewline }.prefix(32)) }
         arguments = args
         try validate()
     }
     public func validate() throws {
-        guard let tool = ToolDefinition.all.first(where: { $0.name == command }),
-            !client.isEmpty, client.utf8.count <= 80,
-            Set(tool.keys) == Set(arguments.keys)
-        else { throw Problem("Unknown command or incorrect arguments.") }
+        guard let tool = ToolDefinition.all.first(where: { $0.name == command }) else {
+            throw Problem(
+                "Unknown command “\(command.prefix(40))”. Use "
+                    + ToolDefinition.all.map(\.name).joined(separator: ", ") + ".")
+        }
+        guard !client.isEmpty, client.utf8.count <= 80, (label ?? "").count <= 32 else {
+            throw Problem("Invalid client.")
+        }
+        if let missing = tool.required.first(where: { arguments[$0] == nil }) {
+            throw Problem("\(command) needs \(missing).")
+        }
+        if let extra = arguments.keys.sorted().first(where: { !tool.keys.contains($0) }) {
+            throw Problem(
+                "\(command) does not take \(extra.prefix(40)). It takes \(tool.keys.joined(separator: ", ")).")
+        }
         for (key, value) in arguments {
             let limit =
-                ["name": 48, "task": 500, "id": 40, "ref": 80, "question": 500, "summary": 500][key] ?? 4000
-            guard value.utf8.count <= limit, !value.contains("\0"),
-                key == "value" || !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            else { throw Problem("Invalid \(key). Maximum \(limit) UTF-8 bytes.") }
+                ["name": 48, "task": 500, "app": 80, "id": 40, "ref": 80, "question": 500, "summary": 500][key]
+                ?? 24000
+            guard value.utf8.count <= limit, !value.contains("\0") else {
+                throw Problem("\(key) is too long. The limit is \(limit) bytes.")
+            }
+            guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw Problem("\(key) is empty.")
+            }
         }
+        if command == "set" { _ = try Field.parse(self["fields"]) }
     }
     public subscript(_ key: String) -> String { arguments[key] ?? "" }
 }
@@ -133,8 +208,9 @@ public struct Lifetime {
         self.idle = idle
         self.maximum = maximum
     }
-    public func expired(at now: Date) -> Bool {
-        (idle > 0 && now.timeIntervalSince(lastUse) >= Double(idle * 60))
+    /// Idle time only counts while an agent could be working, never while it waits for the user.
+    public func expired(at now: Date, idling: Bool = true) -> Bool {
+        (idling && idle > 0 && now.timeIntervalSince(lastUse) >= Double(idle * 60))
             || (maximum > 0 && now.timeIntervalSince(started) >= Double(maximum * 60))
     }
 }

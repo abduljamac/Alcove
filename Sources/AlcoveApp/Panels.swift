@@ -16,145 +16,510 @@ extension App {
         p.level = .floating
         return p
     }
+    /// The Space that needs the user most. A request elsewhere must never hide behind the selected one.
+    var attention: Space? { spaces.active.first { $0.pending != nil } }
+    /// What the closed tab is showing, and so what opening it must show.
+    private var front: Space? { peek ?? attention ?? current }
+    private func draftKey(_ s: Space) -> String { s.id + "\(s.access.revision)" }
+
+    /// From a shortcut or menu. The panel takes the keyboard and stays until the user closes it.
     func toggleIsland() {
-        guard current != nil else {
-            open()
+        if expanded && summoned != nil { return dismissIsland() }
+        guard current != nil else { return compose() }
+        summoned = pointerScreen
+        if expanded { renderIsland() } else { openIsland() }
+        guard expanded else { return }
+        island?.makeKey()
+        if let reply { island?.makeFirstResponder(reply) }
+    }
+    /// Shows whatever the tab was showing.
+    func openIsland() {
+        guard !expanded, let s = front, spaces.active.contains(where: { $0 === s }) else {
+            if !expanded { summoned = nil }
             return
         }
-        expanded.toggle()
+        selected = s
+        expanded = true
         renderIsland()
     }
     func dismissIsland() {
         guard expanded else { return }
-        expanded = false
+        fold()
         renderIsland()
+    }
+    /// Forgets how the panel was opened. Anything half typed is kept for next time.
+    func fold() {
+        keepDraft()
+        expanded = false
+        composing = false
+        summoned = nil
+        islandApprove = nil
+        reply = nil
+        passage = nil
+        islandNow = nil
+    }
+    /// Adds a Space without leaving the notch.
+    func compose() {
+        guard let screen = pointerScreen, IslandLayout(screen: screen) != nil else { return newSpace() }
+        summoned = screen
+        picker = nil
+        composing = true
+        expanded = true
+        renderIsland()
+        island?.makeKey()
+    }
+    /// The screen the user is working on. Never one that belongs to a Space.
+    private var pointerScreen: NSScreen? {
+        let real = NSScreen.screens.filter { screen in
+            let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+            return !spaces.all.contains { $0.displayID != nil && $0.displayID == id }
+        }
+        return real.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? real.first
+    }
+
+    /// Drop down once when something needs the user or finishes. Progress never interrupts.
+    private func updatePeek() {
+        if let peek, peek.access.revision != announced[peek.id] { self.peek = nil }
+        for s in spaces.all where announced[s.id] != s.access.revision {
+            let news =
+                [.review, .waiting].contains(s.phase)
+                ? s.pending != nil : [.completed, .failed, .unavailable].contains(s.phase)
+            guard news else { continue }
+            announced[s.id] = s.access.revision
+            guard !expanded else { continue }
+            peek = s
+            let revision = s.access.revision
+            NSAccessibility.post(
+                element: NSApp as Any, notification: .announcementRequested,
+                userInfo: [.announcement: s.title + " " + s.headline])
+            endPeek(s, revision, after: 6)
+        }
+        if expanded { peek = nil }
+    }
+    private func endPeek(_ s: Space, _ revision: Int, after delay: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, peek === s, announced[s.id] == revision else { return }
+            // Never pull it out from under the pointer.
+            if island?.hovering == true { return endPeek(s, revision, after: 1.5) }
+            peek = nil
+            renderIsland()
+        }
     }
 
     func renderIsland() {
-        let screens = NSScreen.screens
-        let host =
-            screens.first { $0.safeAreaInsets.top > 0 && $0.auxiliaryTopLeftArea != nil } ?? screens.first
+        updatePeek()
         let active = spaces.active
-        guard let s = current, let host, expanded || showTab,
-            let layout = IslandLayout(screen: host, multiple: active.count > 1)
+        let live = Set(active.map(\.id))
+        monitors = monitors.filter { key, _ in live.contains(String(key.suffix(8))) }
+        keepDraft()
+        drafts = drafts.filter { key, _ in active.contains { draftKey($0) == key } }
+        if expanded && !composing && current == nil { fold() }
+
+        let screens = NSScreen.screens
+        let home = screens.first { $0.safeAreaInsets.top > 0 && $0.auxiliaryTopLeftArea != nil } ?? screens.first
+        let host = summoned.flatMap { screens.contains($0) ? $0 : nil } ?? home
+        let shown = expanded ? current : front
+        guard let host, let layout = IslandLayout(screen: host), expanded || showTab,
+            // With nothing to show, only a camera housing gives the tab somewhere to hide.
+            expanded || shown != nil || layout.camera != nil
         else {
-            island?.hide()
-            island = nil
-            expanded = false
+            fold()
+            island?.retire()
             return
         }
         if island == nil {
-            island = IslandPanel()
-            island?.dismiss = { [weak self] in self?.dismissIsland() }
+            let made = IslandPanel()
+            made.open = { [weak self] in self?.openIsland() }
+            made.dismiss = { [weak self] in self?.dismissIsland() }
+            island = made
         }
-        let key = "\(s.id):\(s.phase.rawValue):\(active.count):\(s.title)"
-        island?.present(layout, expanded: expanded, key: key) { p in
-            if expanded { inspector(p, s, active) } else { spaceTab(p, s, active.count) }
+        island?.pinned = summoned != nil
+        guard expanded else {
+            let peeking = peek != nil
+            // A question may need two lines. Anything longer waits for the open panel.
+            let long = peeking && shown.map { notice($0).size().width > layout.body(.peek).width - 40 } == true
+            let key = shown.map { "\(peeking):\(active.count):\($0.id):\($0.access.revision):\($0.title)" }
+            island?.present(
+                layout, mode: shown == nil ? .idle : long ? .tall : peeking ? .peek : .closed,
+                key: key ?? "idle"
+            ) { p in
+                if let shown { spaceTab(p, shown, active.count, layout, peeking) } else { emptyTab(p, layout) }
+            }
+            return
+        }
+        let request = composing ? nil : shown
+        if composing || isStart(request) {
+            choose(request, layout)
+        } else if let s = shown {
+            picker = nil
+            inspect(s, active, layout)
         }
     }
+    private func isStart(_ s: Space?) -> Bool {
+        if case .start = s?.pending { return true }
+        return false
+    }
 
-    private func spaceTab(_ p: Pane, _ s: Space, _ count: Int) {
-        let y = (p.h - 16) / 2
-        let state: String
-        switch s.phase {
-        case .review: state = "Review"
-        case .waiting: state = "Reply"
-        case .unavailable: state = "Offline"
-        default: state = s.phase.rawValue
+    private func inspect(_ s: Space, _ active: [Space], _ layout: IslandLayout) {
+        let editor = reply?.revision == draftKey(s) ? reply?.currentEditor() : nil
+        // News from another Space waits while the user is typing here.
+        if editor == nil { islandOthers = active.map { $0.id + $0.phase.rawValue }.joined() }
+        let caret = editor?.selectedRange
+        let before = reply
+        let state = "\(s.preview.display ?? 0):\(s.preview.problem ?? ""):\(s.helping):\(summoned != nil):"
+            + (working(s) ? "" : s.outcome)
+        island?.present(
+            layout, mode: .open, key: "open:\(s.id):\(s.access.revision):\(s.title):" + islandOthers + state
+        ) { p in inspector(p, s, active, layout) }
+        if let caret, let reply, reply !== before {
+            island?.makeFirstResponder(reply)
+            reply.currentEditor()?.selectedRange = caret
         }
-        let mark = String(s.phase.badge.prefix(1))
-        let caption = p.w >= 165 ? mark + " " + state : mark
-        let amount: CGFloat = count > 1 ? 23 : 0
-        let status = p.text(caption, 0, y, 80, 11, s.phase.color, .medium)
-        let span = ceil(status.intrinsicContentSize.width) + 5
-        status.frame = NSRect(x: p.w - 11 - span, y: y, width: span, height: 16)
-        if count > 1 { p.text("+\(count - 1)", status.frame.minX - amount, y, amount, 11, .stone) }
-        p.text(s.title, 11, y, status.frame.minX - 16 - amount, 11.5, .warm, .semibold)
-        let tab = p.button("", 0, 0, p.w, p.h, .clear, .warm) { [weak self] in
-            guard let self, !expanded else { return }
-            expanded = true
+        // Progress updates one label. It never rebuilds the panel or touches the video.
+        islandNow?.stringValue = s.outcome
+    }
+    private func working(_ s: Space) -> Bool {
+        s.phase == .working && s.pending == nil && s.preview.problem == nil
+    }
+    private func keepDraft() {
+        if let reply { drafts[reply.revision] = reply.currentEditor()?.string ?? reply.stringValue }
+    }
+
+    /// With no Spaces, the tab hides behind the camera and offers a new one when the pointer is over it.
+    func emptyTab(_ p: Pane, _ layout: IslandLayout) {
+        p.mark(14, (layout.bar - 17) / 2, 17)
+        p.text("+", p.w - 34, (layout.bar - 22) / 2, 24, 15, .stone, .medium, center: true)
+        p.button("", 0, 0, p.w, p.h, .clear, .warm) { [weak self] in self?.compose() }
+            .setAccessibilityLabel("New Space")
+    }
+
+    /// Pick a window and start, for the user or for an agent that asked.
+    private func choose(_ request: Space?, _ layout: IslandLayout) {
+        if picker == nil || picker?.request !== request {
+            let made = WindowPicker(request)
+            made.changed = { [weak self, weak made] in
+                if let self, expanded, picker === made { renderIsland() }
+            }
+            picker = made
+            made.load(spaces)
+        }
+        guard let picker else { return }
+        let key = "start:\(request?.id ?? ""):\(picker.picked != nil):\(picker.problem):\(summoned != nil)"
+        island?.present(layout, mode: .open, key: key + ":\(AXIsProcessTrusted())") { p in
+            form(p, picker, layout)
+        }
+    }
+    func form(_ p: Pane, _ picker: WindowPicker, _ layout: IslandLayout) {
+        let request = picker.request
+        let line = max(0, (layout.bar - 24) / 2)
+        let side = (p.w - (layout.camera?.width ?? 0)) / 2
+        reply = nil
+        passage = nil
+        islandNow = nil
+        islandApprove = nil
+        p.mark(IslandLayout.edge, (layout.bar - 16) / 2, 16)
+        p.text(request?.title ?? "New Space", 40, (layout.bar - 18) / 2, side - 48, 12.5, .warm, .semibold)
+        icon(p, "xmark", "Close", p.w - 42, line) { [weak self] in self?.dismissIsland() }
+
+        let list = layout.picture
+        p.put(picker, list.minX, list.minY, list.width, list.height)
+        picker.draw()
+        let (left, top, span) = (layout.words.minX, layout.words.minY, layout.words.width)
+        let foot = layout.words.maxY - 32
+        p.text(
+            request.map { $0.agent + " " + $0.headline } ?? "Choose a window for your agent", left, top, span, 13,
+            .warm, .semibold)
+        let about =
+            !picker.problem.isEmpty
+            ? picker.problem
+            : request.map(\.setup.task).flatMap { $0.isEmpty ? nil : $0 }
+                ?? "It moves to a virtual screen, and comes back when the Space stops."
+        passage(p, about, left, top + 25, span, foot - 38 - top - 25, picker.problem.isEmpty ? .stone : .coral)
+        let options = p.button(
+            (span < 230 ? "" : "Asks before every change  ·  ") + "Options…", left, foot - 32, span, 24, .clear, .stone) {
+            [weak self, weak picker] in
+            let chosen = picker?.target
+            self?.dismissIsland()
+            self?.newSpace(request, chosen: chosen)
+        }
+        options.alignment = .left
+        options.setAccessibilityLabel("Asks before every change. Options")
+
+        let half = (span - 8) / 2
+        if picker.picked == nil {
+            p.button("Start", left, foot, half, 32, .raised, .stone) {}.setAccessibilityEnabled(false)
+        } else {
+            armed(p, "Start", left, foot, half) { [weak self, weak picker] in
+                if let picker { self?.start(picker) }
+            }
+        }
+        if let request {
+            deny(p, request, left + half + 8, foot, half)
+        } else {
+            p.button("Cancel", left + half + 8, foot, half, 32) { [weak self] in self?.dismissIsland() }
+        }
+    }
+    private func start(_ picker: WindowPicker) {
+        guard picker.picked != nil else { return }
+        var setup = picker.request?.setup ?? Setup()
+        setup.target = picker.target
+        if picker.request == nil { setup.name = spaces.freeName(for: setup.target) }
+        do {
+            try spaces.create(setup, requested: picker.request)
+            next()
+        } catch {
+            picker.problem = String(describing: error)
             renderIsland()
         }
-        let description =
-            "\(s.title), \(s.phase.rawValue), \(count) active \(count == 1 ? "Space" : "Spaces")"
-        tab.setAccessibilityLabel("Inspect " + description)
-        tab.toolTip = description + "  ·  ⌥Space"
+    }
+    /// Move to the next request if there is one, otherwise get out of the way.
+    private func next() {
+        composing = false
+        guard let waiting = attention else { return dismissIsland() }
+        selected = waiting
+        renderIsland()
     }
 
-    private func inspector(_ p: Pane, _ s: Space, _ active: [Space]) {
+    /// Never cuts text off. Whatever does not fit scrolls.
+    @discardableResult private func passage(
+        _ p: Pane, _ words: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat,
+        _ color: NSColor
+    ) -> Passage {
+        let made = Passage(words, 13, color, width: width, height: height)
+        p.put(made, x, y, made.frame.width, made.frame.height)
+        passage = made
+        return made
+    }
+    private func notice(_ s: Space) -> NSMutableAttributedString {
+        let words = NSMutableAttributedString(
+            string: s.title + "  ", attributes: [.foregroundColor: s.phase.color, .font: font(12.5, .semibold)])
+        words.append(
+            NSAttributedString(
+                string: s.headline.replacingOccurrences(of: "\n", with: " "),
+                attributes: [.foregroundColor: NSColor.warm, .font: font(12.5)]))
+        return words
+    }
+
+    func spaceTab(_ p: Pane, _ s: Space, _ count: Int, _ layout: IslandLayout, _ peeking: Bool) {
+        let bar = layout.bar
+        p.mark(14, (bar - 17) / 2, 17)
+        let glyph = String(s.phase.badge.prefix(1))
+        let several = count > 1 && !peeking
+        p.text(
+            glyph, p.w - (several ? 36 : 31), (bar - 17) / 2, 18, 12, s.phase.color, .semibold, center: true)
+        if several { p.text("\(count)", p.w - 19, (bar - 15) / 2, 13, 10.5, .stone, .medium, center: true) }
+        // Without a camera to wrap, the middle is free for the name.
+        if layout.camera == nil {
+            p.text(s.title, 40, (bar - 17) / 2, p.w - 80, 12, .warm, .semibold, center: true)
+        }
+        if peeking {
+            let words = notice(s)
+            let line = p.text("", 20, bar + 4, p.w - 40, 12.5, .warm, .medium, center: true, lines: 2)
+            line.frame.size.height = p.h - bar - 12
+            line.cell?.truncatesLastVisibleLine = true
+            line.maximumNumberOfLines = p.h - bar > 40 ? 2 : 1
+            let style = NSMutableParagraphStyle()
+            style.alignment = .center
+            words.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: words.length))
+            line.attributedStringValue = words
+        }
+        let tab = p.button("", 0, 0, p.w, p.h, .clear, .warm) { [weak self] in
+            guard let self else { return }
+            if s.display == nil && s.pending == nil { open(s) } else { openIsland() }
+        }
+        let total = "\(count) active \(count == 1 ? "Space" : "Spaces")"
+        tab.setAccessibilityLabel("Inspect \(s.title), \(s.phase.rawValue), \(total)")
+    }
+
+    private func icon(
+        _ p: Pane, _ symbol: String, _ label: String, _ x: CGFloat, _ y: CGFloat, _ action: @escaping () -> Void
+    ) {
+        let b = p.button("", x, y, 26, 24, .clear, .stone, action)
+        b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
+        b.imagePosition = .imageOnly
+        b.contentTintColor = .stone
+        b.setAccessibilityLabel(label)
+        b.toolTip = label
+    }
+
+    func inspector(_ p: Pane, _ s: Space, _ active: [Space], _ layout: IslandLayout) {
         let w = p.w
-        p.mark(20, 23, 18)
-        p.text(s.title, 41, 22, w - 238, 15, .warm, .semibold)
-        p.chip(s.phase.badge, w - 186, 20, 126, s.phase.color)
-        let collapse = p.button("", w - 47, 17, 30, 30, .panel) { [weak self] in self?.dismissIsland() }
-        collapse.image = NSImage(systemSymbolName: "chevron.up", accessibilityDescription: nil)
-        collapse.imagePosition = .imageOnly
-        collapse.contentTintColor = .warm
-        collapse.setAccessibilityLabel("Collapse preview")
-        collapse.toolTip = "Collapse preview"
-        var y: CGFloat = 58
-        if active.count > 1 {
-            let step = floor((w - 32) / CGFloat(active.count))
-            for (i, entry) in active.enumerated() {
-                let tab = p.button(
-                    entry.title, 18 + CGFloat(i) * step, y, step - 4, 28,
-                    entry === s ? .raised : .panel, entry === s ? .mint : .stone
-                ) { [weak self] in
-                    self?.selected = entry
-                    self?.renderIsland()
-                }
-                tab.cell?.lineBreakMode = .byTruncatingTail
-                tab.toolTip = entry.title
-                tab.setAccessibilityLabel(entry.title + ", " + entry.phase.rawValue)
+        let bar = layout.bar
+        let line = max(0, (bar - 24) / 2)
+        // Controls live either side of the camera, in the strip the housing already takes.
+        let side = (w - (layout.camera?.width ?? 0)) / 2
+        p.mark(IslandLayout.edge, (bar - 16) / 2, 16)
+        let others = active.count - 1
+        let dot = others > 0 ? max(14, min(26, (side - 158) / CGFloat(others))) : 0
+        var x: CGFloat = 38
+        for (i, entry) in active.enumerated() {
+            let chosen = entry === s
+            let words = (entry.title as NSString).size(withAttributes: [.font: font(12.5, .medium)]).width
+            let width = chosen ? min(side - 72 - dot * CGFloat(others), 150, ceil(words) + 24) : dot
+            let tab = p.button(
+                chosen ? entry.title : String(entry.phase.badge.prefix(1)), x, line, width - 2, 24,
+                chosen && others > 0 ? .raised : .clear, chosen ? .warm : entry.phase.color
+            ) { [weak self] in
+                self?.selected = entry
+                self?.renderIsland()
             }
-            y += 38
+            tab.cell?.lineBreakMode = .byTruncatingTail
+            if others == 0 { tab.alignment = .left }
+            tab.toolTip = entry.title + "  ·  " + entry.phase.rawValue + (i < 9 ? "  ·  ⌃\(i + 1)" : "")
+            tab.setAccessibilityLabel(entry.title + ", " + entry.phase.rawValue)
+            x += width
         }
-        let width = floor(w * 0.56)
-        let height = floor(width * 9 / 16)
+        icon(p, "plus", "New Space", x, line) { [weak self] in self?.compose() }
+        var right = w - 42
+        icon(p, "macwindow", "Open in Alcove", right, line) { [weak self] in self?.open(s) }
+        if s.display != nil {
+            right -= 30
+            icon(p, "pip.enter", "Keep watching in picture in picture  ·  ⌥P", right, line) { [weak self] in
+                self?.showPiP(s)
+            }
+        }
+        if s.display != nil, s.phase == .working || s.phase == .paused {
+            right -= 30
+            let paused = s.phase == .paused
+            icon(p, paused ? "play.fill" : "pause.fill", paused ? "Resume agent" : "Pause agent", right, line) {
+                [weak self] in self?.togglePause(s)
+            }
+        }
+        if s.display != nil {
+            right -= 30
+            icon(p, "stop.fill", "Stop and give the window back", right, line) { [weak self] in self?.stop(s) }
+        }
+
+        let screen = layout.picture
+        let (left, top, span) = (layout.words.minX, layout.words.minY, layout.words.width)
+        let foot = layout.words.maxY - 32
         if s.preview.display != nil && s.preview.problem == nil {
-            p.put(MonitorView(s.preview, active: true), 18, y, width, height)
+            p.put(monitor(s, "island"), screen.minX, screen.minY, screen.width, screen.height)
         } else {
-            let empty = p.box(18, y, width, height)
-            empty.mark((width - 25) / 2, height / 2 - 17, 34)
+            p.box(screen.minX, screen.minY, screen.width, screen.height, .panel)
+                .mark((screen.width - 25) / 2, screen.height / 2 - 17, 34)
         }
-        let x = width + 36
-        let span = w - x - 18
-        p.text(s.agent, x, y + 3, span, 13, .warm, .semibold)
-        let source = s.setup.target?.name ?? s.setup.mode.title + "  ·  \(s.setup.scale)×"
-        p.text(source, x, y + 25, span, 11, .stone, .regular, mono: true)
-        let main =
-            s.pending != nil || s.setup.task.isEmpty || s.preview.problem != nil
-            ? s.requestText : s.setup.task
-        p.text(main, x, y + 55, span, 13, s.pending == nil ? .warm : .amber, lines: 4)
-        if s.preview.problem != nil && s.pending == nil {
-            p.button("Preview settings", x, y + height - 33, span, 33, .warm, .night) { [weak self] in
-                self?.open(s)
+        p.text(s.phase.badge, left, top, 122, 12, s.phase.color, .semibold)
+        p.text(s.agent, left + 126, top, span - 126, 11.5, .stone).alignment = .right
+
+        var asking = false
+        if case .question = s.pending { asking = true }
+        // While the agent works, show the task and what it just did. Otherwise say why it stopped.
+        let busy = working(s)
+        let end = foot - (busy ? 48 : asking ? 30 : 10)
+        let task = s.setup.task.isEmpty ? s.setup.target?.name ?? "An empty screen, ready for a window." : s.setup.task
+        let copy = passage(p, busy ? task : s.requestText, left, top + 25, span, end - top - 25, .warm)
+        islandApprove = nil
+        islandNow = busy ? p.text("", left, foot - 42, span, 11.5, .stone, lines: 2) : nil
+        reply = nil
+
+        let half = (span - 8) / 2
+        switch s.pending {
+        case .question:
+            // Two lines, because answers are sentences. Return sends and ⌥Return starts a new line.
+            let holder = p.box(left, foot - 20, span - 78, 52, .raised, 9, nil)
+            let field = ReplyField(labelWithString: "")
+            field.isEditable = true
+            field.isSelectable = true
+            field.font = font(13)
+            field.textColor = .warm
+            field.focusRingType = .none
+            field.placeholderString = "Type your answer"
+            field.lineBreakMode = .byWordWrapping
+            field.cell?.wraps = true
+            field.cell?.isScrollable = false
+            field.maximumNumberOfLines = 0
+            field.setAccessibilityLabel("Reply to " + s.title)
+            holder.layer?.masksToBounds = true
+            holder.put(field, 8, 8, holder.w - 16, 36)
+            let revision = s.access.revision
+            field.revision = draftKey(s)
+            let send: () -> Void = { [weak self, weak field] in
+                guard let text = field?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
+                    !text.isEmpty
+                else { return }
+                self?.resolve(s, revision, allow: true, answer: text)
             }
-        } else if s.pending != nil {
-            p.button("Review request", x, y + height - 33, span, 33, .mint, .night) { [weak self] in
-                self?.dismissIsland()
-                self?.review(s)
+            field.onSend = send
+            field.stringValue = drafts[field.revision] ?? ""
+            p.button("Reply", left + span - 70, foot - 20, 70, 52, .mint, .night, send)
+            reply = field
+        case .start: break
+        case .attach, .act:
+            let revision = s.access.revision
+            let offer: (Pane) -> Void = { [weak self] p in
+                self?.armed(p, "Approve", left, foot, half) { self?.resolve(s, revision, allow: true) }
             }
-        } else if s.display != nil {
-            let take = s.phase == .working && s.setup.target != nil
-            if take {
-                p.button("Take control", x, y + height - 33, span - 82, 33, .panel, .warm) { [weak self] in
-                    self?.spaces.takeControl(s)
+            if copy.fits || finishedReading == draftKey(s) {
+                offer(p)
+            } else {
+                // Never approve what has not been shown in full.
+                let more = p.button(
+                    half < 120 ? "Scroll down" : "Scroll to approve", left, foot, half, 32, .raised, .mint
+                ) { [weak copy] in copy?.step(2) }
+                copy.finished = { [weak self, weak p, weak more] in
+                    guard let self, let p, let more, more.superview != nil else { return }
+                    finishedReading = draftKey(s)
+                    more.removeFromSuperview()
+                    offer(p)
                 }
             }
-            if s.phase == .paused || s.phase == .working {
-                let width = take ? 76 : span
-                p.button(
-                    s.phase == .paused ? "Resume" : "Pause", x + span - width, y + height - 33, width, 33
-                ) {
-                    [weak self] in self?.togglePause(s)
+            deny(p, s, left + half + 8, foot, half)
+        case nil:
+            if s.phase == .unavailable {
+                p.button("Move the window back", left, foot, span, 32, .mint, .night) { [weak self] in
+                    self?.spaces.stop(s)
                 }
+            } else if s.phase == .paused && s.setup.target != nil && !AXIsProcessTrusted() {
+                p.button("Allow Accessibility", left, foot, span, 32, .warm, .night) { privacy(false) }
+            } else if s.preview.problem != nil {
+                p.button("Allow preview", left, foot, span, 32, .warm, .night) { privacy(true) }
+            } else if s.phase == .paused {
+                let title = s.helping ? "Hand back to the agent" : "Resume agent"
+                p.button(title, left, foot, span, 32, .mint, .night) { [weak self] in self?.togglePause(s) }
+            } else if s.phase == .working && s.setup.target != nil {
+                p.button("Take control", left, foot, span, 32) { [weak self] in self?.spaces.takeControl(s) }
             }
         }
-        p.button("Open in Alcove  ↗", 18, p.h - 38, 129, 28, .clear, .stone) { [weak self] in self?.open(s) }
-        if s.display != nil && s.preview.problem == nil {
-            p.button("Open PiP", w - 114, p.h - 39, 96, 29, .warm, .night) { [weak self] in self?.showPiP(s) }
+    }
+
+    /// The panel can open under a moving pointer, so a button that says yes ignores the first 0.6 seconds.
+    @discardableResult private func armed(
+        _ p: Pane, _ title: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ action: @escaping () -> Void
+    ) -> ActionButton {
+        let ready = ProcessInfo.processInfo.systemUptime + 0.6
+        let act = { if ProcessInfo.processInfo.systemUptime >= ready { action() } }
+        let b = p.button(yes(title), x, y, width, 32, .mint, .night, act)
+        b.setAccessibilityLabel(title)
+        b.alphaValue = 0.45
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak b] in
+            b?.alphaValue = 1
         }
+        islandApprove = act
+        return b
+    }
+    /// The shortcut works only while the panel has the keyboard, so do not promise it otherwise.
+    private func yes(_ title: String) -> String { title + (summoned == nil ? "" : "  ⌘↩") }
+    private func deny(_ p: Pane, _ s: Space, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat) {
+        let revision = s.access.revision
+        p.button("Deny", x, y, width, 32) { [weak self] in self?.resolve(s, revision, allow: false) }
+    }
+    /// Acts only on the exact request that was on screen.
+    private func resolve(_ s: Space, _ revision: Int, allow: Bool, answer: String = "") {
+        guard s.pending != nil, s.access.revision == revision else { return }
+        islandApprove = nil
+        reply = nil
+        spaces.decide(s, allow: allow, answer: answer)
+        next()
+    }
+    /// One view per place and Space. Redrawing around it keeps the video on screen.
+    func monitor(_ s: Space, _ place: String, active: Bool = true) -> MonitorView {
+        let key = place + s.id
+        if let view = monitors[key] { return view }
+        let view = MonitorView(s.preview, active: active)
+        monitors[key] = view
+        return view
     }
     func showPiP(_ s: Space) {
         guard s.display != nil, let screen = NSScreen.screens.first else {
@@ -173,7 +538,7 @@ extension App {
             made.setFrameAutosaveName("AlcovePiP")
             pip = made
         }
-        expanded = false
+        fold()
         renderIsland()
         renderPiP()
         pip?.orderFrontRegardless()
@@ -195,7 +560,7 @@ extension App {
         p.layer?.masksToBounds = true
         pip.contentView = p
         let height = p.h - 63
-        p.put(MonitorView(s.preview, active: true), 1, 1, p.w - 2, height)
+        p.put(monitor(s, "pip"), 1, 1, p.w - 2, height)
         p.chip(s.phase.badge, 12, 12, 122, s.phase.color)
         p.button("↗", p.w - 109, 10, 29, 29, .panel, .warm) { [weak self] in self?.open(s) }.toolTip =
             "Open in Alcove"
@@ -225,5 +590,14 @@ extension App {
         }
         p.text(s.title, 14, height + 11, p.w - 151, 15, .warm, .semibold)
         p.text(s.outcome, 14, height + 35, p.w - 151, 11, .stone)
+    }
+}
+
+@MainActor final class ReplyField: NSTextField {
+    var onSend: () -> Void = {}
+    var revision = ""
+    override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification)
+        if notification.userInfo?["NSTextMovement"] as? Int == NSTextMovement.return.rawValue { onSend() }
     }
 }

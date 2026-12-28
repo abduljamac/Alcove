@@ -20,10 +20,12 @@ public struct Access {
         owner == client && phase.permitsAgent && (expected == nil || revision == expected)
     }
     public func require(_ client: String, command: String) throws {
-        guard owner == client else { throw Problem("Space not found for this client.") }
-        if command == "status" || (command == "stop" && phase == .completed) { return }
+        guard owner == client else { throw Problem("No Space with that id belongs to you. Call status to list yours.") }
+        // An agent can always look, and can withdraw a request it is still waiting on.
+        if command == "status" { return }
+        if command == "finish" && [.review, .waiting, .completed].contains(phase) { return }
         guard phase.permitsAgent else {
-            throw Problem("Space state: \(phase.rawValue). Check status or ask the user to resume.")
+            throw Problem("This Space is \(phase.rawValue.lowercased()). " + phase.next)
         }
     }
 }

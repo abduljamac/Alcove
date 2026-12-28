@@ -13,6 +13,6 @@ let package = Package(
         .target(name: "DisplayBridge", cSettings: [.unsafeFlags(["-fobjc-arc"])]),
         .executableTarget(name: "AlcoveApp", dependencies: ["AlcoveKit", "DisplayBridge"]),
         .executableTarget(name: "Tool", dependencies: ["AlcoveKit"]),
-        .testTarget(name: "AlcoveTests", dependencies: ["AlcoveKit", "AlcoveApp"]),
+        .testTarget(name: "AlcoveTests", dependencies: ["AlcoveKit", "AlcoveApp", "DisplayBridge"]),
     ]
 )

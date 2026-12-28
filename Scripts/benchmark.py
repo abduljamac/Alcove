@@ -51,7 +51,7 @@ def send(i, method, params=None):
 send(0, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
                        "clientInfo": {"name": "bench", "version": "1"}})
 send(None, "notifications/initialized")
-assert len(send(1, "tools/list")["tools"]) == 12
+assert len(send(1, "tools/list")["tools"]) == 9
 times = []
 for i in range(1000):
     start = perf_counter_ns()
