@@ -1,0 +1,23 @@
+name: Bug
+description: Something broke or surprised you
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected and what you saw. Remove anything private from screenshots.
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Mac and macOS version
+      placeholder: MacBook Pro M3, macOS 15.2, one external display
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: App in the Space, and your agent
+      placeholder: Safari, Claude Code

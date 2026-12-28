@@ -1,0 +1,27 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash -n install.sh
+      - run: make dist
+      - run: lipo .build/Alcove.app/Contents/MacOS/AlcoveApp -verify_arch arm64 x86_64
+      - name: Install the zip the way a user would
+        run: ALCOVE_RELEASE_URL="file://$PWD/.build" ALCOVE_DEST="$RUNNER_TEMP/apps" ALCOVE_NO_OPEN=1 ./install.sh

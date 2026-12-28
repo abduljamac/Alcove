@@ -1,0 +1,21 @@
+# Push a tag such as v0.2.0 to publish the zip that install.sh downloads.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test
+      - run: make dist VERSION="${GITHUB_REF_NAME#v}"
+      # A tag with a dash, such as v0.3.0-beta.1, never becomes the latest release that install.sh fetches.
+      - run: |
+          gh release create "$GITHUB_REF_NAME" .build/Alcove.zip .build/Alcove.zip.sha256 --verify-tag --generate-notes \
+            $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)
+        env:
+          GH_TOKEN: ${{ github.token }}

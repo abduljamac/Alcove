@@ -17,10 +17,17 @@ final class Frames: NSObject, SCStreamOutput, SCStreamDelegate {
             if let last {
                 for r in outputs where !renderers.contains(r) && r.isReadyForMoreMediaData { r.enqueue(last) }
             }
-            if outputs.isEmpty { last = nil }
+            // Keep one frame after closing, so a preview reopens on a picture instead of a blank.
             renderers = outputs
         }
     }
+    /// Shows the last picture at once. Live frames follow when capture starts.
+    func prime(_ r: AVSampleBufferVideoRenderer) {
+        queue.async { [self] in
+            if let last, r.isReadyForMoreMediaData { r.enqueue(last) }
+        }
+    }
+    func forget() { queue.async { self.last = nil } }
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         DispatchQueue.main.async { self.failure?(stream, error) }
     }
@@ -81,6 +88,11 @@ final class Frames: NSObject, SCStreamOutput, SCStreamDelegate {
     func add(_ view: MonitorView) {
         views.add(view)
         refresh()
+    }
+    func prime(_ view: MonitorView) {
+        guard pixelWidth > 0, problem == nil else { return }
+        frames.prime(view.video.sampleBufferRenderer)
+        view.message(nil)
     }
     func retry() {
         problem = nil
@@ -158,7 +170,9 @@ final class Frames: NSObject, SCStreamOutput, SCStreamDelegate {
     }
     func stop() {
         display = nil
+        pixelWidth = 0
         frames.show([])
+        frames.forget()
         let old = stream
         stream = nil
         current = nil
@@ -206,6 +220,7 @@ final class MonitorView: NSView {
         let nc = NotificationCenter.default
         nc.removeObserver(self)
         if let window {
+            hub.prime(self)
             nc.addObserver(
                 self, selector: #selector(changed), name: NSWindow.didChangeOcclusionStateNotification,
                 object: window)

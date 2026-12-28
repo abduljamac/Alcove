@@ -1,26 +1,168 @@
+import ApplicationServices
 import XCTest
 
 @testable import AlcoveApp
 @testable import AlcoveKit
 
 final class IntegrationTests: XCTestCase {
-    @MainActor
-    func testAgentCannotStartWithoutReview() throws {
+    @MainActor private func call(
+        _ store: Spaces, _ client: String, _ command: String, _ args: [String: String] = [:],
+        _ done: @escaping (Reply) -> Void = { _ in }
+    ) throws { try store.process(Request(client, command, args, label: client), send: done) }
+
+    @MainActor private func working(_ store: Spaces, owner: String?, _ name: String = "Notes") -> Space {
+        let s = Space(Setup(name: name, task: "Tidy up"), owner: owner, label: owner)
+        s.pending = nil
+        s.transition(.working, "Window ready")
+        store.insert(s)
+        return s
+    }
+
+    @MainActor func testAgentWaitsForReview() throws {
         let store = Spaces()
-        let req = try Request("mcp-a", "start", ["name": "Drafts", "task": "Review"])
-        try store.process(req) { XCTAssertTrue($0.ok) }
+        var replies = [Reply]()
+        try call(store, "a", "start", ["name": "Drafts", "task": "Review"]) { replies.append($0) }
         let s = try XCTUnwrap(store.active.first)
         XCTAssertNil(s.displayID)
         XCTAssertEqual(s.phase, .review)
-        for op in ["inspect", "snapshot", "pause", "stop"] {
-            XCTAssertThrowsError(try store.process(Request("mcp-a", op, ["id": s.id])) { _ in XCTFail() })
-        }
-        XCTAssertThrowsError(try store.process(Request("mcp-b", "status", ["id": s.id])) { _ in XCTFail() })
-        try store.process(Request("mcp-b", "list", [:])) { XCTAssertEqual($0.text, "") }
+        for op in ["inspect", "snapshot"] { XCTAssertThrowsError(try call(store, "a", op)) }
+        XCTAssertThrowsError(try call(store, "b", "status", ["id": s.id]))
+        try call(store, "b", "status") { XCTAssertEqual($0.text, "You have no Spaces. Call start.") }
+        try call(store, "a", "status") { replies.append($0) }
+        XCTAssertTrue(replies.isEmpty, "Nothing is sent until the user decides")
         store.decide(s, allow: false)
+        XCTAssertEqual(replies.count, 2)
+        XCTAssertTrue(replies.allSatisfy { $0.text.contains("said no") && $0.text.contains("next: ") })
         XCTAssertEqual(s.phase, .stopped)
         XCTAssertTrue(store.active.isEmpty)
-        try store.process(Request("mcp-a", "status", ["id": s.id])) { XCTAssertTrue($0.text.contains("denied")) }
+    }
+
+    @MainActor func testAnswerReachesTheAgentOnce() throws {
+        let store = Spaces()
+        let s = working(store, owner: "a")
+        s.pending = .question("Which one?")
+        s.transition(.waiting, "Waiting for your answer")
+        var replies = [Reply]()
+        try call(store, "a", "status") { replies.append($0) }
+        store.decide(s, allow: true, answer: "The | second\none")
+        store.update()
+        XCTAssertEqual(replies.count, 1)
+        XCTAssertTrue(replies[0].text.contains("Answer: The | second\none"))
+    }
+
+    @MainActor func testWaitingForTheUserNeverTimesOut() {
+        let store = Spaces()
+        let s = working(store, owner: "a")
+        s.pending = .question("Which one?")
+        s.transition(.waiting, "Waiting for your answer")
+        s.lifetime = Lifetime(now: Date() - 45 * 60, idle: 30, maximum: 120)
+        store.check()
+        XCTAssertEqual(s.phase, .waiting)
+        s.lifetime = Lifetime(now: Date() - 121 * 60, idle: 30, maximum: 120)
+        store.check()
+        XCTAssertEqual(s.phase, .stopped)
+    }
+
+    /// Agent b asks to join a Space that agent a is working in.
+    @MainActor private func joining(_ store: Spaces, _ done: @escaping (Reply) -> Void) throws -> Space {
+        let s = working(store, owner: "a")
+        // The app accepts a newcomer only where there is a window. Skip straight to the request.
+        s.pending = .attach(client: "b", label: "Second")
+        s.transition(.review, "Second asked to join")
+        try call(store, "b", "status", [:], done)
+        return s
+    }
+
+    @MainActor func testDeniedNewcomerLearnsNothing() throws {
+        let store = Spaces()
+        var replies = [Reply]()
+        let s = try joining(store) { replies.append($0) }
+        s.waiters.append(Waiter(client: "b", command: "start") { replies.append($0) })
+        XCTAssertEqual(s.access.owner, "a")
+        store.decide(s, allow: false)
+        XCTAssertEqual(s.access.owner, "a")
+        XCTAssertEqual(s.agent, "a")
+        XCTAssertEqual(replies.count, 2)
+        for reply in replies {
+            XCTAssertFalse(reply.ok)
+            XCTAssertTrue(reply.text.contains("did not let you join"))
+            XCTAssertFalse(reply.text.contains(s.id))
+        }
+        XCTAssertThrowsError(try call(store, "b", "inspect", ["id": s.id]))
+        try call(store, "b", "status") { XCTAssertEqual($0.text, "You have no Spaces. Call start.") }
+    }
+
+    @MainActor func testNewcomerCannotActOrEndTheSpaceWhileWaiting() throws {
+        let store = Spaces()
+        let s = try joining(store) { _ in }
+        for (tool, args) in [("inspect", [:]), ("press", ["ref": "1.1"]), ("ask", ["question": "Hi?"])] {
+            XCTAssertThrowsError(try call(store, "b", tool, args), tool)
+        }
+        try call(store, "b", "finish", ["summary": "Done"])
+        XCTAssertEqual(s.phase, .working, "Finishing only takes back the request")
+        XCTAssertEqual(s.access.owner, "a")
+        XCTAssertNil(s.pending)
+    }
+
+    @MainActor func testRefusalIsHeardEvenIfNobodyWasWaiting() throws {
+        let store = Spaces()
+        let s = try joining(store) { _ in }
+        s.waiters.removeAll()
+        store.stop(s)
+        XCTAssertThrowsError(try call(store, "b", "status")) {
+            XCTAssertTrue(String(describing: $0).contains("did not let you join"))
+        }
+        try call(store, "b", "status") { XCTAssertEqual($0.text, "You have no Spaces. Call start.") }
+    }
+
+    @MainActor func testTakeoverTellsTheFirstAgent() throws {
+        let store = Spaces()
+        var first = [Reply](), second = [Reply]()
+        let s = try joining(store) { second.append($0) }
+        try call(store, "a", "status") { first.append($0) }
+        store.decide(s, allow: true)
+        XCTAssertEqual(s.access.owner, "b")
+        XCTAssertEqual(s.agent, "Second")
+        XCTAssertEqual(second.map(\.ok), [true])
+        XCTAssertEqual(first.map(\.ok), [false])
+        XCTAssertTrue(first[0].text.contains("no longer yours"))
+    }
+
+    @MainActor func testRepliesSayWhenRefsStillWork() {
+        let s = working(Spaces(), owner: "a")
+        XCTAssertTrue(s.report().contains("next: Call inspect"))
+        s.controls["1.1"] = Control(node: AXUIElementCreateSystemWide(), role: "AXButton", label: "Send")
+        XCTAssertTrue(s.report().contains("still work"))
+    }
+
+    @MainActor func testLogTellsTheTruthAboutDecisions() {
+        let store = Spaces()
+        let s = working(store, owner: "a")
+        let button = Control(node: AXUIElementCreateSystemWide(), role: "AXButton", label: "Send", canPress: true)
+        s.pending = .act([Action(ref: "1.1", control: button, text: nil)])
+        store.decide(s, allow: true)
+        XCTAssertEqual(s.log.first?.1, "Approved: press “Send”")
+        XCTAssertFalse(s.log.contains { $0.1.contains("said no") })
+        s.helping = true
+        store.stop(s)
+        XCTAssertFalse(s.helping)
+    }
+
+    @MainActor func testRequestsReadAsOneList() {
+        let node = AXUIElementCreateSystemWide()
+        let email = Control(node: node, role: "AXTextField", label: "Email", canSet: true)
+        let notes = Control(node: node, role: "AXTextArea", label: "", canSet: true, length: 9)
+        let send = Control(node: node, role: "AXButton", label: "Send", canPress: true)
+        let s = working(Spaces(), owner: "a")
+        s.pending = .act([
+            Action(ref: "1.1", control: email, text: "a@b.c"), Action(ref: "1.2", control: notes, text: "Hi"),
+        ])
+        XCTAssertEqual(
+            s.requestText,
+            "1. Set “Email” to “a@b.c”\n2. Replace “text area” with “Hi”")
+        XCTAssertEqual(s.headline, "wants to set 2 fields")
+        s.pending = .act([Action(ref: "1.3", control: send, text: nil)])
+        XCTAssertEqual(s.headline, "wants to press “Send”")
     }
 
     func testFramingOnConnectedDescriptors() throws {
@@ -42,11 +184,11 @@ final class IntegrationTests: XCTestCase {
             do {
                 let req = try JSONDecoder().decode(Request.self, from: channel.read(server, limit: 32768))
                 try req.validate()
-                XCTAssertEqual(req.command, "list")
+                XCTAssertEqual(req.command, "status")
                 try channel.write(JSONEncoder().encode(reply), to: server)
             } catch { XCTFail(String(describing: error)) }
         }
-        let request = try Request("test", "list", [:])
+        let request = try Request("test", "status", [:])
         try channel.write(JSONEncoder().encode(request), to: client)
         let decoded = try JSONDecoder().decode(Reply.self, from: channel.read(client, limit: 12_000_000))
         XCTAssertEqual(decoded.png, reply.png)
@@ -74,8 +216,8 @@ final class IntegrationTests: XCTestCase {
         DispatchQueue.global().async {
             defer { done.fulfill() }
             do {
-                let reply = try channel.call(Request("test", "list", [:]))
-                XCTAssertEqual(reply.text, "list")
+                let reply = try channel.call(Request("test", "status", [:]))
+                XCTAssertEqual(reply.text, "status")
                 XCTAssertEqual(reply.png, Data(repeating: 0xab, count: 200000))
             } catch { XCTFail(String(describing: error)) }
         }

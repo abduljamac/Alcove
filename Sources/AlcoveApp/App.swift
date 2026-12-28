@@ -16,6 +16,23 @@ import Carbon.HIToolbox
     var pip: NSPanel?
     var pipSpace: Space?
     var expanded = false
+    /// Adding a Space in the notch.
+    var composing = false
+    var picker: WindowPicker?
+    var pickerLoaded = false
+    /// Set when a shortcut or click opened the panel: the screen to use, and a sign to keep it open.
+    var summoned: NSScreen?
+    var islandOthers = ""
+    var passage: Passage?
+    /// The long request the user has read to the end.
+    var finishedReading = ""
+    var drafts: [String: String] = [:]
+    var peek: Space?
+    var announced: [String: Int] = [:]
+    var monitors: [String: MonitorView] = [:]
+    weak var islandNow: NSTextField?
+    var reply: ReplyField?
+    var islandApprove: (() -> Void)?
     var showTab = !UserDefaults.standard.bool(forKey: "HideSpaceTab")
     var statusItem: NSStatusItem!
     var grid: NSScrollView?
@@ -29,6 +46,7 @@ import Carbon.HIToolbox
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: .darkAqua)
+        WindowTarget.limitWaiting()
         window.title = "Alcove"
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 900, height: 620)
@@ -53,19 +71,18 @@ import Carbon.HIToolbox
             if event.type != .keyDown {
                 if let self, self.expanded, let clicked = event.window, clicked !== self.island,
                     let island = self.island,
-                    !island.frame.contains(clicked.convertPoint(toScreen: event.locationInWindow))
+                    !island.covers(clicked.convertPoint(toScreen: event.locationInWindow))
                 {
                     self.dismissIsland()
                 }
                 return event
             }
-            guard let self, window.attachedSheet == nil, !(event.window?.firstResponder is NSTextView) else {
-                return event
-            }
+            guard let self, let source = event.window, !(source.firstResponder is NSTextView),
+                source === island || (source === window && window.attachedSheet == nil)
+            else { return event }
             if event.keyCode == 53 {
                 if expanded {
-                    expanded = false
-                    renderIsland()
+                    dismissIsland()
                 } else if inspected != nil {
                     open()
                 } else {
@@ -75,13 +92,24 @@ import Carbon.HIToolbox
             }
             if expanded && event.modifierFlags.contains(.control),
                 let char = event.charactersIgnoringModifiers,
-                let i = Int(char), (1...5).contains(i), i <= spaces.active.count
+                let i = Int(char), (1...9).contains(i), i <= spaces.active.count
             {
                 selected = spaces.active[i - 1]
+                composing = false
                 renderIsland()
                 return nil
             }
-            guard event.window === window,
+            if expanded, source === island {
+                if event.keyCode == 36, event.modifierFlags.contains(.command) {
+                    islandApprove?()
+                    return nil
+                }
+                if let by = [125: 1, 126: -1][Int(event.keyCode)] {
+                    if let picker, picker.window != nil { picker.step(by) } else { passage?.step(by) }
+                    return nil
+                }
+            }
+            guard source === window,
                 event.modifierFlags.intersection([.control, .command, .option]).isEmpty,
                 let s = selected ?? visibleSpaces.first
             else { return event }
@@ -89,8 +117,7 @@ import Carbon.HIToolbox
             case 36: open(s)
             case 49:
                 selected = s
-                expanded.toggle()
-                renderIsland()
+                toggleIsland()
             case 35: showPiP(s)
             default: return event
             }
@@ -100,7 +127,16 @@ import Carbon.HIToolbox
             self, selector: #selector(refreshIslandPosition),
             name: NSWorkspace.activeSpaceDidChangeNotification,
             object: nil)
-        showWindow()
+        // Alcove lives in the notch and menu bar. The window appears when there is something to set up.
+        let known = UserDefaults.standard.bool(forKey: "Launched")
+        UserDefaults.standard.set(true, forKey: "Launched")
+        if known && permitted.allSatisfy({ $0 }) { render() } else { showWindow() }
+    }
+    /// Accessibility, then Screen Recording.
+    var permitted: [Bool] { [AXIsProcessTrusted(), CGPreflightScreenCaptureAccess()] }
+    func windowDidBecomeKey(_ notification: Notification) {
+        // The user may be back from System Settings.
+        if notification.object as? NSWindow === window { renderWindow() }
     }
     @objc private func refreshIslandPosition() { renderIsland() }
     func applicationWillTerminate(_ notification: Notification) {
@@ -121,6 +157,7 @@ import Carbon.HIToolbox
             window.orderOut(nil)
             window.contentView = nil
             grid = nil
+            NSApp.setActivationPolicy(.accessory)
             return false
         }
         if sender === pip {
@@ -143,20 +180,24 @@ import Carbon.HIToolbox
     func applicationDidChangeScreenParameters(_ notification: Notification) { renderIsland() }
     func controlTextDidChange(_ obj: Notification) { renderWindow() }
     func showWindow() {
+        // In the Dock and app switcher only while its window is open.
+        NSApp.setActivationPolicy(.regular)
         window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
         NSApp.activate()
         render()
     }
     func open(_ s: Space? = nil) {
         inspected = s
         if let s { selected = s }
-        expanded = false
+        fold()
         showWindow()
     }
-    func newSpace(_ request: Space? = nil) {
-        guard window.attachedSheet == nil else { return }
+    /// Every option, in the main window. The notch has the short version.
+    func newSpace(_ request: Space? = nil, chosen: WindowTarget? = nil) {
+        guard window.attachedSheet == nil else { return showWindow() }
         if request == nil { open() } else { showWindow() }
-        SetupPanel(spaces, request: request).show(on: window)
+        SetupPanel(spaces, request: request, chosen: chosen).show(on: window)
     }
     func render() {
         refreshMenu()
@@ -191,8 +232,8 @@ import Carbon.HIToolbox
             newSpace(s)
             return
         }
-        guard window.attachedSheet == nil else { return }
         showWindow()
+        guard window.attachedSheet == nil else { return }
         let revision = s.access.revision
         let alert = NSAlert()
         alert.messageText = s.title + "  ·  " + s.agent
@@ -218,16 +259,27 @@ import Carbon.HIToolbox
         } else {
             alert.informativeText = details
         }
-        alert.addButton(withTitle: question ? "Reply" : "Approve once")
-        alert.addButton(withTitle: "Deny")
-        alert.window.initialFirstResponder = question ? answer : alert.buttons.last
+        // Return must never approve. It only sends a reply.
+        alert.addButton(withTitle: question ? "Reply" : "Approve").keyEquivalent = question ? "\r" : ""
+        alert.addButton(withTitle: question ? "Do not answer" : "Deny").keyEquivalent = ""
+        alert.addButton(withTitle: "Later").keyEquivalent = "\u{1b}"
+        alert.window.initialFirstResponder = question ? answer : alert.buttons[1]
         alert.beginSheetModal(for: window) { [weak self] response in
-            guard s.access.revision == revision else { return }
-            self?.spaces.decide(s, allow: response == .alertFirstButtonReturn, answer: answer.stringValue)
+            guard s.access.revision == revision, response != .alertThirdButtonReturn else { return }
+            let text = answer.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let allow = response == .alertFirstButtonReturn
+            // An empty reply tells the agent nothing. Ask again.
+            if question && allow && text.isEmpty {
+                DispatchQueue.main.async { self?.review(s) }
+                return
+            }
+            self?.spaces.decide(s, allow: allow, answer: text)
         }
     }
     func stop(_ s: Space) {
         if s.phase == .unavailable {
+            open(s)
+            guard window.attachedSheet == nil else { return }
             let warning = NSAlert()
             warning.messageText = "Disconnect without restoring the window?"
             warning.informativeText = "macOS will reposition remaining windows. No apps will be closed."
@@ -284,19 +336,19 @@ import Carbon.HIToolbox
             menu.addItem(MenuAction("\(s.title)    \(s.phase.badge)") { [weak self] in self?.open(s) })
         }
         menu.addItem(.separator())
-        menu.addItem(MenuAction("Inspect Space     ⌥Space") { [weak self] in self?.toggleIsland() })
+        menu.addItem(MenuAction("Open in the Notch     ⌥Space") { [weak self] in self?.toggleIsland() })
         if let s = current {
             menu.addItem(MenuAction("Open PiP for \(s.title)     ⌥P") { [weak self] in self?.showPiP(s) })
         }
         menu.addItem(
-            MenuAction(showTab ? "Hide Space Tab" : "Show Space Tab") { [weak self] in
+            MenuAction(showTab ? "Hide the Notch Tab" : "Show the Notch Tab") { [weak self] in
                 guard let self else { return }
                 showTab.toggle()
                 UserDefaults.standard.set(!showTab, forKey: "HideSpaceTab")
                 renderIsland()
                 refreshMenu()
             })
-        menu.addItem(MenuAction("New Space…", "n") { [weak self] in self?.newSpace() })
+        menu.addItem(MenuAction("New Space…", "n") { [weak self] in self?.compose() })
         menu.addItem(
             MenuAction("Pause all agents") { [weak self] in
                 guard let self else { return }

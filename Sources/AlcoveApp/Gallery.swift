@@ -57,8 +57,8 @@ extension App {
         let list = visibleSpaces
         let area = p.h - y - 45
         if list.isEmpty {
-            let top = y + max(0, (area - 262) / 2)
             let empty = spaces.all.isEmpty
+            let top = y + max(0, (area - (empty ? 340 : 262)) / 2)
             p.mark((width - 43) / 2, top, 58)
             p.text(
                 empty ? "Room for your first task." : "No matching Spaces", 24, top + 82, width - 48, 28, .warm,
@@ -81,8 +81,19 @@ extension App {
             }
             if empty {
                 p.text(
-                    "Or request a Space from your agent with alcove_start", 24, top + 245, width - 48, 12, .stone,
-                    mono: true, center: true)
+                    "Or ask your agent to use Alcove. You can close this window: Alcove stays in the "
+                        + (NSScreen.screens.contains { $0.safeAreaInsets.top > 0 } ? "notch." : "menu bar."),
+                    24, top + 236, width - 48, 12, .stone, center: true)
+                let needs = [("Accessibility", "to use your windows"), ("Screen Recording", "to show live previews")]
+                for (i, (name, why)) in needs.enumerated() {
+                    let y = top + 270 + CGFloat(i) * 34
+                    let allowed = permitted[i]
+                    p.text(allowed ? "✓" : "○", width / 2 - 200, y + 5, 20, 13, allowed ? .mint : .amber, .semibold)
+                    p.text(name + " " + why, width / 2 - 178, y + 5, 270, 13, allowed ? .stone : .warm)
+                    if !allowed {
+                        p.button("Allow", width / 2 + 120, y, 80, 28, .raised, .amber) { privacy(i == 1) }
+                    }
+                }
             }
         } else {
             let n = width >= 1090 ? 3 : 2
@@ -113,7 +124,7 @@ extension App {
                 let s = list[i]
                 let frame = body.box(x, top, card, height, .surface, 12, selected === s ? .mint : .edge)
                 if s.preview.display != nil {
-                    frame.put(MonitorView(s.preview, active: false), 2, 2, card - 4, height - 4)
+                    frame.put(monitor(s, "gallery", active: false), 2, 2, card - 4, height - 4)
                 }
                 if s.pending != nil || s.preview.display == nil || s.phase == .paused {
                     let overlay = frame.box(2, 2, card - 4, height - 4, .night.withAlphaComponent(0.76), 10, nil)
@@ -167,7 +178,7 @@ extension App {
         let height = min(floor(left * 9 / 16), p.h - 270)
         let monitor = p.box(24, 86, left, height, .surface)
         if s.preview.display != nil {
-            monitor.put(MonitorView(s.preview, active: true), 1, 1, left - 2, height - 2)
+            monitor.put(self.monitor(s, "detail"), 1, 1, left - 2, height - 2)
         }
         if s.preview.display == nil || s.preview.problem != nil || s.helping {
             let mask = monitor.box(1, 1, left - 2, height - 2, .panel, 12, nil)
@@ -200,10 +211,15 @@ extension App {
             }
             if s.access.owner != nil {
                 action.button("Disconnect agent", 151, action.h - 48, 142) { [weak self] in
-                    s.access.bind(nil)
+                    s.rebind(nil, nil)
                     s.transition(.working, "Agent disconnected")
                     self?.spaces.update()
                 }
+            }
+        } else if s.phase.terminal && s.display == nil {
+            action.button("Remove from list", 16, action.h - 48, 142) { [weak self] in
+                self?.inspected = nil
+                self?.spaces.remove(s)
             }
         } else if s.phase == .paused {
             action.button("Resume", 16, action.h - 48, 110, 33, .mint, .night) { [weak self] in
@@ -219,10 +235,17 @@ extension App {
         task.chip(s.agent, 15, 108, side - 30, .mint)
         let log = p.box(x, 248, side, p.h - 440)
         log.text("ACTIVITY", 15, 14, side - 30, 11, .stone, mono: true)
-        for (i, event) in s.log.prefix(max(0, Int((log.h - 40) / 42))).enumerated() {
-            let t = 41 + CGFloat(i) * 42
-            log.text(event.0.formatted(date: .omitted, time: .shortened), 13, t, 65, 11, .stone, mono: true)
-            log.text(event.1, 81, t, side - 95, 12, .warm, lines: 2)
+        let scroll = log.put(NSScrollView(), 1, 38, side - 2, log.h - 44)
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
+        let lines = Pane(.clear)
+        lines.frame = NSRect(x: 0, y: 0, width: side - 2, height: max(scroll.frame.height, CGFloat(s.log.count) * 42))
+        scroll.documentView = lines
+        for (i, event) in s.log.enumerated() {
+            let t = CGFloat(i) * 42 + 2
+            lines.text(event.0.formatted(date: .omitted, time: .shortened), 13, t, 65, 11, .stone, mono: true)
+            lines.text(event.1, 81, t, side - 97, 12, .warm, lines: 2)
         }
         let settings = p.box(x, p.h - 178, side, 154)
         settings.text("DISPLAY & LIFETIME", 15, 15, side - 30, 11, .stone, mono: true)
