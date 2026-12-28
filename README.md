@@ -16,7 +16,7 @@ Needs macOS 14 or later. No password or admin rights.
 curl -fsSL https://raw.githubusercontent.com/abduljamac/Alcove/main/install.sh | bash
 ```
 
-Alcove opens and asks for two permissions. **Accessibility** lets the agent use the window you choose. **Screen Recording** shows you the live preview. Run the same line again to update.
+Alcove opens and asks for two permissions. **Accessibility** lets the agent use the window you choose. **Screen Recording** shows you the live preview, and is optional. Run the same line again to update.
 
 ## Connect your agent
 
@@ -42,9 +42,11 @@ The notch drops down. Pick the window, press **Start**, and carry on with your o
 
 Point at the notch to look inside and move away to close it. With nothing running, it hides behind the camera and offers a new Space. On a screen without a notch, a small tab appears while an agent is working.
 
+Click it, or press ⌥Space, to keep it open and use the keyboard.
+
 | Shortcut | |
 | --- | --- |
-| ⌥Space | Open the notch and keep it open |
+| ⌥Space | Open or close the notch |
 | ⌘↩ | Approve, or start |
 | ⌃1 to ⌃9 | Switch Space |
 | ⌥P | Keep watching in picture in picture |

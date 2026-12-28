@@ -1,4 +1,6 @@
 SHELL = /bin/bash
+empty :=
+space := $(empty) $(empty)
 SWIFT_FLAGS ?=
 VERSION ?=
 BUILD = swift build -c release -debug-info-format none $(SWIFT_FLAGS)
@@ -29,7 +31,7 @@ dist:
 
 # Build from source and install it the way a release installs.
 install: dist
-	ALCOVE_RELEASE_URL="file://$(CURDIR)/.build" ./install.sh
+	ALCOVE_RELEASE_URL="file://$(subst $(space),%20,$(CURDIR))/.build" ./install.sh
 
 test:
 	swift test --parallel $(SWIFT_FLAGS)

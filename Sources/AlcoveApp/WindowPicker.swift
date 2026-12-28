@@ -8,6 +8,7 @@ import AppKit
     /// The agent asking, or nil when the user is adding a Space.
     let request: Space?
     var problem = ""
+    var trusted = AXIsProcessTrusted()
     var changed: () -> Void = {}
     private(set) var picked: Choice?
     private var rows: [(choice: Choice, view: Pane)] = []
@@ -36,7 +37,8 @@ import AppKit
 
     /// Windows open and close, so ask again each time the list appears.
     func load(_ spaces: Spaces) {
-        guard AXIsProcessTrusted() else { return show([]) }
+        trusted = AXIsProcessTrusted()
+        guard trusted else { return show([]) }
         spaces.windows { [weak self] in self?.show($0) }
     }
     func show(_ found: [WindowTarget]) {
@@ -52,23 +54,28 @@ import AppKit
     func draw() {
         subviews.forEach { $0.removeFromSuperview() }
         rows = []
-        guard AXIsProcessTrusted() else {
-            text("Alcove needs Accessibility to show and use your windows.", 24, h / 2 - 48, w - 48, 12.5, .stone,
-                center: true, lines: 2)
-            button("Allow Accessibility", (w - 160) / 2, h / 2, 160, 30, .raised, .amber) { privacy(false) }
-            return
-        }
-        put(list, 1, 1, w - 2, h - 2)
         let choices = (targets ?? []).map { Choice.window($0) } + (request == nil ? [.screen] : [])
-        guard let targets, !choices.isEmpty else {
+        var room = h
+        if !trusted {
+            // An empty screen needs no permission, so it stays on offer above this.
+            room = CGFloat(choices.count) * (Self.row + 6)
+            let middle = room + (h - room) / 2
+            text(
+                "Needs Accessibility to use your windows.", 14, middle - 44, w - 28, 12.5, .stone,
+                center: true, lines: 2)
+            button("Allow Accessibility", (w - 160) / 2, middle, 160, 30, .raised, .amber) { privacy(false) }
+        }
+        guard targets != nil, !choices.isEmpty else {
+            guard trusted else { return }
             label.stringValue = targets == nil ? "Finding your windows…" : "No open windows"
             put(label, 12, h / 2 - 9, w - 24, 18)
             return
         }
+        put(list, 1, 1, w - 2, room - 2)
         let body = Pane(.clear)
-        body.frame = NSRect(x: 0, y: 0, width: w - 2, height: max(h - 2, CGFloat(choices.count) * Self.row + 8))
+        body.frame = NSRect(x: 0, y: 0, width: w - 2, height: max(room - 2, CGFloat(choices.count) * Self.row + 6))
         for (i, choice) in choices.enumerated() {
-            let row = body.box(4, 4 + CGFloat(i) * Self.row, w - 10, Self.row - 2, .clear, 7, nil)
+            let row = body.box(4, 3 + CGFloat(i) * Self.row, w - 10, Self.row - 2, .clear, 7, nil)
             var name = "Empty screen"
             let icon = NSImageView()
             icon.imageScaling = .scaleProportionallyUpOrDown

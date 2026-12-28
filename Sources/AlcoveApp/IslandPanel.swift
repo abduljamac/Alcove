@@ -207,6 +207,8 @@ struct HoverIntent {
         // Follow the fingers whichever way the user has set scrolling.
         let delta = (event.isDirectionInvertedFromDevice ? 1 : -1) * event.scrollingDeltaY * scale
         let isOpen = mode == .open
+        // An empty tab has nothing to pull down.
+        guard isOpen || rest != .idle, retiring == nil else { return }
         guard intent.swipe(delta, open: isOpen, began: event.phase == .began) else { return }
         pendingHover?.cancel()
         NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)

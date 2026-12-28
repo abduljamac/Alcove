@@ -19,6 +19,7 @@ import Carbon.HIToolbox
     /// Adding a Space in the notch.
     var composing = false
     var picker: WindowPicker?
+    var pickerLoaded = false
     /// Set when a shortcut or click opened the panel: the screen to use, and a sign to keep it open.
     var summoned: NSScreen?
     var islandOthers = ""
@@ -104,7 +105,7 @@ import Carbon.HIToolbox
                     return nil
                 }
                 if let by = [125: 1, 126: -1][Int(event.keyCode)] {
-                    if let picker { picker.step(by) } else { passage?.step(by) }
+                    if let picker, picker.window != nil { picker.step(by) } else { passage?.step(by) }
                     return nil
                 }
             }

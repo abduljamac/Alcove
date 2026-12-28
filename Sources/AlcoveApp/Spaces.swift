@@ -18,8 +18,8 @@ struct Setup {
 @MainActor final class Space {
     enum Pending {
         case start
-        /// A new agent wants in. Keeps the current one, so a denial changes nothing.
-        case attach(previous: String?, label: String?)
+        /// A new agent wants in. It owns nothing until the user says yes.
+        case attach(client: String, label: String?)
         case act([Action])
         case question(String)
     }
@@ -38,6 +38,8 @@ struct Setup {
     var waiters: [Waiter] = []
     var label: String?
     var hint = ""
+    /// Agents that were not let in and have not been told yet.
+    var refused = Set<String>()
     var busy = false
     var helping = false
     var log: [(Date, String)] = []
@@ -45,6 +47,16 @@ struct Setup {
     var agent: String {
         guard access.owner != nil else { return "No agent" }
         return label.flatMap { $0.isEmpty ? nil : $0 } ?? "Agent"
+    }
+    /// The agent asking to join, who must not see or change anything yet.
+    var applicant: String? {
+        if case .attach(let client, _) = pending { return client }
+        return nil
+    }
+    /// Ends the current request. An agent that was asking to join is told no.
+    func dropRequest() {
+        if let applicant { refused.insert(applicant) }
+        pending = nil
     }
     var title: String { setup.name }
     var displayTitle: String {
@@ -56,15 +68,18 @@ struct Setup {
         var lines = ["id: \(id)", "space: \(title)", "state: \(phase.rawValue.lowercased())"]
         let detail = note.isEmpty ? outcome : note
         if !detail.isEmpty { lines.append("detail: " + detail) }
-        lines.append("next: " + (next ?? phase.next))
+        let kept = phase == .working && !controls.isEmpty
+        lines.append(
+            "next: " + (next ?? (kept ? "Refs you already have still work. Call finish when done." : phase.next)))
         return lines.joined(separator: "\n")
     }
     var requestText: String {
         switch pending {
         case .start: return setup.task
-        case .attach(let previous, _):
-            return previous == nil
-                ? "\(agent) wants to work in this Space." : "\(agent) wants to take over this Space."
+        case .attach(_, let label):
+            let name = label ?? "An agent"
+            return access.owner == nil
+                ? "\(name) wants to work in this Space." : "\(name) wants to take over this Space from \(agent)."
         case .act(let steps):
             if steps.count == 1 { return steps[0].summary }
             return steps.enumerated().map { "\($0 + 1). \($1.summary)" }.joined(separator: "\n")
@@ -76,7 +91,7 @@ struct Setup {
     var headline: String {
         switch pending {
         case .start: return hint.isEmpty ? "wants a window" : "wants a \(hint) window"
-        case .attach: return "has an agent asking to join"
+        case .attach(_, let label): return "has \(label ?? "an agent") asking to join"
         case .act(let steps): return "wants to " + brief(steps)
         case .question(let question): return question
         case nil: return outcome
@@ -105,6 +120,7 @@ struct Setup {
 /// A reply held until the user decides.
 struct Waiter {
     let id = UUID()
+    let client: String
     let command: String
     let send: (Reply) -> Void
 }
@@ -220,7 +236,10 @@ struct Waiter {
         update()
         s.preview.onFailure = { [weak self, weak s] text in
             guard let self, let s, s.display != nil else { return }
-            if [.working, .review, .waiting].contains(s.phase) { self.pause(s, text) } else { self.update() }
+            // Without permission there is no picture, but every change still needs approval, so carry on.
+            // Any other failure may mean the screen itself has gone.
+            if CGPreflightScreenCaptureAccess() { self.pause(s, text) }
+            self.update()
         }
         Task { [weak self] in await self?.connect(s) }
     }
@@ -265,7 +284,7 @@ struct Waiter {
         } catch { stop(s, String(describing: error), end: .failed) }
     }
     func stop(_ s: Space, _ reason: String = "Space stopped", end: Phase = .stopped, force: Bool = false) {
-        s.pending = nil
+        s.dropRequest()
         s.controls.removeAll()
         if s.display != nil, let target = s.setup.target, !target.restore(from: s.displayID), !force {
             s.transition(.unavailable, "Could not move the window back. Drag it to your screen, then try again.")
@@ -287,8 +306,7 @@ struct Waiter {
     }
     func pause(_ s: Space, _ reason: String = "Paused by you") {
         guard s.display != nil, [.working, .review, .waiting].contains(s.phase) else { return }
-        if case .attach(let previous, let label) = s.pending { s.rebind(previous, label) }
-        s.pending = nil
+        s.dropRequest()
         s.transition(.paused, reason)
         update()
     }
@@ -309,9 +327,6 @@ struct Waiter {
         Task { [weak self] in
             defer { self?.update() }
             do {
-                if s.preview.problem != nil && !CGPreflightScreenCaptureAccess() {
-                    throw Problem("Allow Screen Recording first, then reopen Alcove if prompted.")
-                }
                 guard CGDisplayIsActive(id) != 0, CGDisplayIsInMirrorSet(id) == 0, CGMainDisplayID() != id else {
                     throw Problem("The virtual display is unavailable.")
                 }
@@ -343,9 +358,9 @@ struct Waiter {
         case .start:
             stop(s, "The user said no to this request.")
             return
-        case .attach(let previous, let label):
-            if !allow { s.rebind(previous, label) }
-            s.transition(.working, allow ? "\(s.agent) joined" : "The user said no to a new agent")
+        case .attach(let client, let label):
+            if allow { s.rebind(client, label) } else { s.refused.insert(client) }
+            s.transition(.working, allow ? "\(s.agent) joined" : "The user said no to \(label ?? "a new agent")")
         case .question:
             s.transition(.working, allow ? "Answer: " + answer : "The user chose not to answer")
         case .act(let steps):

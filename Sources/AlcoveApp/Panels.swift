@@ -26,6 +26,10 @@ extension App {
     func toggleIsland() {
         if expanded && summoned != nil { return dismissIsland() }
         guard current != nil else { return compose() }
+        summon()
+    }
+    /// Opened on purpose, by a shortcut or a click.
+    private func summon() {
         summoned = pointerScreen
         if expanded { renderIsland() } else { openIsland() }
         guard expanded else { return }
@@ -57,6 +61,8 @@ extension App {
         reply = nil
         passage = nil
         islandNow = nil
+        // A choice made for an agent is kept until its request ends.
+        if !isStart(picker?.request) { picker = nil }
     }
     /// Adds a Space without leaving the notch.
     func compose() {
@@ -85,8 +91,12 @@ extension App {
                 [.review, .waiting].contains(s.phase)
                 ? s.pending != nil : [.completed, .failed, .unavailable].contains(s.phase)
             guard news else { continue }
+            if expanded {
+                // Seen if it is the one on screen. Anything else drops down once the panel closes.
+                if !composing && current === s { announced[s.id] = s.access.revision }
+                continue
+            }
             announced[s.id] = s.access.revision
-            guard !expanded else { continue }
             peek = s
             let revision = s.access.revision
             NSAccessibility.post(
@@ -113,6 +123,7 @@ extension App {
         monitors = monitors.filter { key, _ in live.contains(String(key.suffix(8))) }
         keepDraft()
         drafts = drafts.filter { key, _ in active.contains { draftKey($0) == key } }
+        if let request = picker?.request, !isStart(request) { picker = nil }
         if expanded && !composing && current == nil { fold() }
 
         let screens = NSScreen.screens
@@ -149,9 +160,9 @@ extension App {
         }
         let request = composing ? nil : shown
         if composing || isStart(request) {
-            choose(request, layout)
+            choose(request, active, layout)
         } else if let s = shown {
-            picker = nil
+            if composing || picker?.request == nil { picker = nil }
             inspect(s, active, layout)
         }
     }
@@ -161,6 +172,8 @@ extension App {
     }
 
     private func inspect(_ s: Space, _ active: [Space], _ layout: IslandLayout) {
+        // Permission may have arrived since the picture failed.
+        if s.phase == .working, s.preview.problem != nil, CGPreflightScreenCaptureAccess() { s.preview.retry() }
         let editor = reply?.revision == draftKey(s) ? reply?.currentEditor() : nil
         // News from another Space waits while the user is typing here.
         if editor == nil { islandOthers = active.map { $0.id + $0.phase.rawValue }.joined() }
@@ -177,9 +190,10 @@ extension App {
         }
         // Progress updates one label. It never rebuilds the panel or touches the video.
         islandNow?.stringValue = s.outcome
+        islandNow?.toolTip = s.outcome
     }
     private func working(_ s: Space) -> Bool {
-        s.phase == .working && s.pending == nil && s.preview.problem == nil
+        s.phase == .working && s.pending == nil
     }
     private func keepDraft() {
         if let reply { drafts[reply.revision] = reply.currentEditor()?.string ?? reply.stringValue }
@@ -194,31 +208,39 @@ extension App {
     }
 
     /// Pick a window and start, for the user or for an agent that asked.
-    private func choose(_ request: Space?, _ layout: IslandLayout) {
+    private func choose(_ request: Space?, _ active: [Space], _ layout: IslandLayout) {
         if picker == nil || picker?.request !== request {
             let made = WindowPicker(request)
             made.changed = { [weak self, weak made] in
                 if let self, expanded, picker === made { renderIsland() }
             }
             picker = made
-            made.load(spaces)
+            pickerLoaded = false
         }
         guard let picker else { return }
-        let key = "start:\(request?.id ?? ""):\(picker.picked != nil):\(picker.problem):\(summoned != nil)"
-        island?.present(layout, mode: .open, key: key + ":\(AXIsProcessTrusted())") { p in
-            form(p, picker, layout)
+        if island?.mode != .open { pickerLoaded = false }
+        let others = composing ? "" : active.map { $0.id + $0.phase.rawValue }.joined()
+        let key = "start:\(request?.id ?? ""):\(picker.picked != nil):\(picker.problem):\(summoned != nil)" + others
+        island?.present(layout, mode: .open, key: key) { p in form(p, picker, active, layout) }
+        // Windows open and close, so look again each time the panel opens.
+        if !pickerLoaded {
+            pickerLoaded = true
+            picker.load(spaces)
         }
     }
-    func form(_ p: Pane, _ picker: WindowPicker, _ layout: IslandLayout) {
+    func form(_ p: Pane, _ picker: WindowPicker, _ active: [Space], _ layout: IslandLayout) {
         let request = picker.request
         let line = max(0, (layout.bar - 24) / 2)
-        let side = (p.w - (layout.camera?.width ?? 0)) / 2
         reply = nil
         passage = nil
         islandNow = nil
         islandApprove = nil
-        p.mark(IslandLayout.edge, (layout.bar - 16) / 2, 16)
-        p.text(request?.title ?? "New Space", 40, (layout.bar - 18) / 2, side - 48, 12.5, .warm, .semibold)
+        if let request {
+            switcher(p, request, active, layout)
+        } else {
+            p.mark(IslandLayout.edge, (layout.bar - 16) / 2, 16)
+            p.text("New Space", 40, (layout.bar - 18) / 2, 120, 12.5, .warm, .semibold)
+        }
         icon(p, "xmark", "Close", p.w - 42, line) { [weak self] in self?.dismissIsland() }
 
         let list = layout.picture
@@ -325,7 +347,7 @@ extension App {
         }
         let tab = p.button("", 0, 0, p.w, p.h, .clear, .warm) { [weak self] in
             guard let self else { return }
-            if s.display == nil && s.pending == nil { open(s) } else { openIsland() }
+            if s.display == nil && s.pending == nil { open(s) } else { summon() }
         }
         let total = "\(count) active \(count == 1 ? "Space" : "Spaces")"
         tab.setAccessibilityLabel("Inspect \(s.title), \(s.phase.rawValue), \(total)")
@@ -343,22 +365,23 @@ extension App {
         b.toolTip = label
     }
 
-    func inspector(_ p: Pane, _ s: Space, _ active: [Space], _ layout: IslandLayout) {
-        let w = p.w
-        let bar = layout.bar
-        let line = max(0, (bar - 24) / 2)
+    /// The name of this Space, and a dot for each of the others. Returns where the next control can go.
+    @discardableResult private func switcher(
+        _ p: Pane, _ s: Space, _ active: [Space], _ layout: IslandLayout
+    ) -> CGFloat {
+        let line = max(0, (layout.bar - 24) / 2)
         // Controls live either side of the camera, in the strip the housing already takes.
-        let side = (w - (layout.camera?.width ?? 0)) / 2
-        p.mark(IslandLayout.edge, (bar - 16) / 2, 16)
+        let side = layout.camera.map { (p.w - $0.width) / 2 } ?? p.w - 174
+        p.mark(IslandLayout.edge, (layout.bar - 16) / 2, 16)
         let others = active.count - 1
-        let dot = others > 0 ? max(14, min(26, (side - 158) / CGFloat(others))) : 0
+        let dot = others > 0 ? max(19, min(26, (side - 158) / CGFloat(others))) : 0
         var x: CGFloat = 38
         for (i, entry) in active.enumerated() {
             let chosen = entry === s
             let words = (entry.title as NSString).size(withAttributes: [.font: font(12.5, .medium)]).width
-            let width = chosen ? min(side - 72 - dot * CGFloat(others), 150, ceil(words) + 24) : dot
+            let width = chosen ? min(side - 70 - dot * CGFloat(others), 150, ceil(words) + 24) : dot
             let tab = p.button(
-                chosen ? entry.title : String(entry.phase.badge.prefix(1)), x, line, width - 2, 24,
+                chosen ? entry.title : String(entry.phase.badge.prefix(1)), x, line, width, 24,
                 chosen && others > 0 ? .raised : .clear, chosen ? .warm : entry.phase.color
             ) { [weak self] in
                 self?.selected = entry
@@ -370,6 +393,14 @@ extension App {
             tab.setAccessibilityLabel(entry.title + ", " + entry.phase.rawValue)
             x += width
         }
+        return x
+    }
+
+    func inspector(_ p: Pane, _ s: Space, _ active: [Space], _ layout: IslandLayout) {
+        let w = p.w
+        let bar = layout.bar
+        let line = max(0, (bar - 24) / 2)
+        let x = switcher(p, s, active, layout)
         icon(p, "plus", "New Space", x, line) { [weak self] in self?.compose() }
         var right = w - 42
         icon(p, "macwindow", "Open in Alcove", right, line) { [weak self] in self?.open(s) }
@@ -397,8 +428,17 @@ extension App {
         if s.preview.display != nil && s.preview.problem == nil {
             p.put(monitor(s, "island"), screen.minX, screen.minY, screen.width, screen.height)
         } else {
-            p.box(screen.minX, screen.minY, screen.width, screen.height, .panel)
-                .mark((screen.width - 25) / 2, screen.height / 2 - 17, 34)
+            let blank = p.box(screen.minX, screen.minY, screen.width, screen.height, .panel)
+            if s.preview.problem != nil && !CGPreflightScreenCaptureAccess() {
+                // The agent carries on. Only the picture is missing.
+                blank.text(
+                    "Allow Screen Recording to watch. Alcove may need to reopen.", 16,
+                    screen.height / 2 - 62, screen.width - 32, 12.5, .stone, center: true, lines: 3)
+                blank.button("Allow preview", (screen.width - 130) / 2, screen.height / 2 + 6, 130, 30, .raised, .amber)
+                { privacy(true) }
+            } else {
+                blank.mark((screen.width - 25) / 2, screen.height / 2 - 17, 34)
+            }
         }
         p.text(s.phase.badge, left, top, 122, 12, s.phase.color, .semibold)
         p.text(s.agent, left + 126, top, span - 126, 11.5, .stone).alignment = .right
@@ -411,7 +451,8 @@ extension App {
         let task = s.setup.task.isEmpty ? s.setup.target?.name ?? "An empty screen, ready for a window." : s.setup.task
         let copy = passage(p, busy ? task : s.requestText, left, top + 25, span, end - top - 25, .warm)
         islandApprove = nil
-        islandNow = busy ? p.text("", left, foot - 42, span, 11.5, .stone, lines: 2) : nil
+        islandNow = busy ? p.text(s.outcome, left, foot - 42, span, 11.5, .stone, lines: 2) : nil
+        islandNow?.cell?.truncatesLastVisibleLine = true
         reply = nil
 
         let half = (span - 8) / 2
@@ -473,8 +514,6 @@ extension App {
                 }
             } else if s.phase == .paused && s.setup.target != nil && !AXIsProcessTrusted() {
                 p.button("Allow Accessibility", left, foot, span, 32, .warm, .night) { privacy(false) }
-            } else if s.preview.problem != nil {
-                p.button("Allow preview", left, foot, span, 32, .warm, .night) { privacy(true) }
             } else if s.phase == .paused {
                 let title = s.helping ? "Hand back to the agent" : "Resume agent"
                 p.button(title, left, foot, span, 32, .mint, .night) { [weak self] in self?.togglePause(s) }

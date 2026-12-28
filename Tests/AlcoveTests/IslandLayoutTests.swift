@@ -130,8 +130,10 @@ final class SpacingTests: XCTestCase {
         ]
     }
 
-    @MainActor private func check(_ p: Pane, _ layout: IslandLayout, _ name: String, open: Bool = true) {
-        let camera = layout.camera.map {
+    @MainActor private func check(
+        _ p: Pane, _ layout: IslandLayout, _ name: String, open: Bool = true, inner: Bool = false
+    ) {
+        let camera = inner ? nil : layout.camera.map {
             CGRect(x: (p.w - $0.width) / 2, y: 0, width: $0.width, height: layout.bar)
         }
         // What the eye sees, not the empty part of a label's frame.
@@ -147,12 +149,34 @@ final class SpacingTests: XCTestCase {
                 if text.alignment == .right { frame.origin.x += frame.width - width }
                 frame.size.width = width
             }
+            // Anything with parts of its own has to have room for them too.
+            if let list = view as? NSScrollView, let page = list.documentView as? Pane {
+                XCTAssertTrue(
+                    page.frame.height <= list.frame.height + 0.5 || list.hasVerticalScroller, "\(name): hidden text")
+                check(page, layout, name + " list", open: false, inner: true)
+            } else if let pane = view as? Pane {
+                check(pane, layout, name + " box", open: false, inner: true)
+            }
+            if let text = view as? NSTextField, text.maximumNumberOfLines != 1, !text.isEditable, let cell = text.cell {
+                // Measured without the line limit, or clipped text would look like it fits.
+                let tall = (text.stringValue as NSString).boundingRect(
+                    with: NSSize(width: view.frame.width - 4, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: text.font!]
+                ).height
+                XCTAssertTrue(
+                    tall <= view.frame.height + 1 || cell.truncatesLastVisibleLine, "\(name): “\(label)” is clipped")
+            }
             if let button = view as? ActionButton {
                 label = button.accessibilityLabel() ?? ""
                 if button.attributedTitle.length == 0 && button.image == nil { continue }
                 let needed = button.attributedTitle.size().width
                 XCTAssertTrue(needed + 8 <= frame.width || button.toolTip != nil, "\(name): “\(label)” is cut off")
                 XCTAssertGreaterThanOrEqual(frame.height, 22, "\(name): “\(label)” is hard to hit")
+                XCTAssertGreaterThanOrEqual(frame.width, 18, "\(name): “\(label)” is hard to hit")
+                // A tooltip is no excuse for hiding which Space this is.
+                if button.toolTip != nil, button.image == nil {
+                    XCTAssertGreaterThanOrEqual(frame.width, min(needed, 56), "\(name): “\(label)” is unreadable")
+                }
             }
             seen.append((label, frame))
             XCTAssertGreaterThan(frame.width, 10, "\(name): “\(label)” has no width")
@@ -183,7 +207,7 @@ final class SpacingTests: XCTestCase {
             let list: [(String, Space.Pending?, Phase, String)] = [
                 ("short approval", .act([Action(ref: "1", control: field, text: "Ada")]), .review, "x"),
                 ("long approval", .act([Action(ref: "1", control: field, text: long)]), .review, "x"),
-                ("join", .attach(previous: "x", label: "Codex"), .review, "x"),
+                ("join", .attach(client: "x", label: "Codex"), .review, "x"),
                 ("question", .question("Which one?"), .waiting, "x"), ("long question", .question(long), .waiting, "x"),
                 ("working", nil, .working, long), ("paused", nil, .paused, "Paused by you"),
                 ("long pause", nil, .paused, long), ("unavailable", nil, .unavailable, long),
@@ -217,14 +241,17 @@ final class SpacingTests: XCTestCase {
                     }
                     let asking = Space(Setup(name: title, task: long), owner: "me", label: "Claude Code")
                     asking.hint = "Safari"
-                    for request in [nil, asking] {
+                    for (request, trusted) in [(nil, true), (nil, false), (asking, true), (asking, false)] {
                         let picker = WindowPicker(request)
-                        for problem in ["", long] {
+                        picker.show([])
+                        picker.trusted = trusted
+                        for (problem, others) in [("", 0), (long, 1), ("", 7)] {
                             picker.problem = problem
+                            let active = [asking] + (0..<others).map { Space(Setup(name: "Space \($0)"), owner: "me") }
                             let p = Pane(.clear)
                             p.frame.size = layout.body(.open).size
-                            app.form(p, picker, layout)
-                            check(p, layout, "\(screen), \(request == nil ? "new" : "request") form")
+                            app.form(p, picker, active, layout)
+                            check(p, layout, "\(screen), \(request == nil ? "new" : "request") form, \(trusted)")
                         }
                     }
                 }
@@ -310,11 +337,71 @@ final class NotchTests: XCTestCase {
         XCTAssertTrue(app.picker?.request === first)
     }
 
+    @MainActor private func press(_ label: String, in view: NSView?) -> Bool {
+        guard let view else { return false }
+        if let button = view as? ActionButton, button.accessibilityLabel()?.hasPrefix(label) == true {
+            button.trigger()
+            return true
+        }
+        return view.subviews.contains { press(label, in: $0) }
+    }
+
+    @MainActor func testClickingTheTabKeepsItOpen() throws {
+        let app = try makeApp()
+        defer { app.island?.hide() }
+        _ = space("Checkout", app)
+        app.renderIsland()
+        XCTAssertTrue(press("Inspect Checkout", in: app.island?.contentView))
+        XCTAssertTrue(app.expanded)
+        XCTAssertEqual(app.island?.pinned, true)
+        app.dismissIsland()
+        app.openIsland()
+        XCTAssertEqual(app.island?.pinned, false, "Hovering does not pin it")
+    }
+
+    @MainActor func testNewsThatArrivesWhileOpenDropsDownAfterwards() throws {
+        let app = try makeApp()
+        defer { app.island?.hide() }
+        let first = space("First", app)
+        app.renderIsland()
+        app.openIsland()
+        let second = space("Second", app)
+        app.renderIsland()
+        XCTAssertTrue(app.current === first)
+        XCTAssertNil(app.peek)
+        app.dismissIsland()
+        XCTAssertTrue(app.peek === second)
+    }
+
+    @MainActor func testOtherSpacesAreReachableFromARequest() throws {
+        let app = try makeApp()
+        defer { app.island?.hide() }
+        let busy = space("Busy", app)
+        busy.pending = .question("Which one?")
+        busy.transition(.waiting, "Waiting")
+        let asking = space("Asking", app)
+        app.renderIsland()
+        app.selected = asking
+        app.peek = asking
+        app.openIsland()
+        app.picker?.show([])
+        let picker = app.picker
+        XCTAssertNotNil(picker)
+        XCTAssertTrue(press("Busy", in: app.island?.contentView))
+        XCTAssertTrue(app.current === busy)
+        app.selected = asking
+        app.renderIsland()
+        XCTAssertTrue(app.picker === picker, "Looking elsewhere keeps the choice")
+        app.spaces.decide(asking, allow: false)
+        app.renderIsland()
+        XCTAssertNil(app.picker)
+    }
+
     @MainActor func testClosingForgetsTheApproval() throws {
         let app = try makeApp()
         defer { app.island?.hide() }
         let s = space("Checkout", app)
-        s.pending = .attach(previous: nil, label: nil)
+        s.pending = .attach(client: "x", label: nil)
         s.transition(.review, "Asked to join")
         app.toggleIsland()
         XCTAssertNotNil(app.islandApprove)

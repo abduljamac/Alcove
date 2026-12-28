@@ -63,16 +63,76 @@ final class IntegrationTests: XCTestCase {
         XCTAssertEqual(s.phase, .stopped)
     }
 
-    @MainActor func testDeniedNewcomerLeavesTheFirstAgentInPlace() {
-        let s = working(Spaces(), owner: "a")
-        let store = Spaces()
-        store.insert(s)
-        s.pending = .attach(previous: "a", label: "First")
-        s.rebind("b", "Second")
+    /// Agent b asks to join a Space that agent a is working in.
+    @MainActor private func joining(_ store: Spaces, _ done: @escaping (Reply) -> Void) throws -> Space {
+        let s = working(store, owner: "a")
+        // The app accepts a newcomer only where there is a window. Skip straight to the request.
+        s.pending = .attach(client: "b", label: "Second")
         s.transition(.review, "Second asked to join")
+        try call(store, "b", "status", [:], done)
+        return s
+    }
+
+    @MainActor func testDeniedNewcomerLearnsNothing() throws {
+        let store = Spaces()
+        var replies = [Reply]()
+        let s = try joining(store) { replies.append($0) }
+        s.waiters.append(Waiter(client: "b", command: "start") { replies.append($0) })
+        XCTAssertEqual(s.access.owner, "a")
         store.decide(s, allow: false)
         XCTAssertEqual(s.access.owner, "a")
-        XCTAssertEqual(s.agent, "First")
+        XCTAssertEqual(s.agent, "a")
+        XCTAssertEqual(replies.count, 2)
+        for reply in replies {
+            XCTAssertFalse(reply.ok)
+            XCTAssertTrue(reply.text.contains("did not let you join"))
+            XCTAssertFalse(reply.text.contains(s.id))
+        }
+        XCTAssertThrowsError(try call(store, "b", "inspect", ["id": s.id]))
+        try call(store, "b", "status") { XCTAssertEqual($0.text, "You have no Spaces. Call start.") }
+    }
+
+    @MainActor func testNewcomerCannotActOrEndTheSpaceWhileWaiting() throws {
+        let store = Spaces()
+        let s = try joining(store) { _ in }
+        for (tool, args) in [("inspect", [:]), ("press", ["ref": "1.1"]), ("ask", ["question": "Hi?"])] {
+            XCTAssertThrowsError(try call(store, "b", tool, args), tool)
+        }
+        try call(store, "b", "finish", ["summary": "Done"])
+        XCTAssertEqual(s.phase, .working, "Finishing only takes back the request")
+        XCTAssertEqual(s.access.owner, "a")
+        XCTAssertNil(s.pending)
+    }
+
+    @MainActor func testRefusalIsHeardEvenIfNobodyWasWaiting() throws {
+        let store = Spaces()
+        let s = try joining(store) { _ in }
+        s.waiters.removeAll()
+        store.stop(s)
+        XCTAssertThrowsError(try call(store, "b", "status")) {
+            XCTAssertTrue(String(describing: $0).contains("did not let you join"))
+        }
+        try call(store, "b", "status") { XCTAssertEqual($0.text, "You have no Spaces. Call start.") }
+    }
+
+    @MainActor func testTakeoverTellsTheFirstAgent() throws {
+        let store = Spaces()
+        var first = [Reply](), second = [Reply]()
+        let s = try joining(store) { second.append($0) }
+        try call(store, "a", "status") { first.append($0) }
+        store.decide(s, allow: true)
+        XCTAssertEqual(s.access.owner, "b")
+        XCTAssertEqual(s.agent, "Second")
+        XCTAssertEqual(second.map(\.ok), [true])
+        XCTAssertEqual(first.map(\.ok), [false])
+        XCTAssertTrue(first[0].text.contains("no longer yours"))
+    }
+
+    @MainActor func testRepliesSayWhenRefsStillWork() {
+        let s = working(Spaces(), owner: "a")
+        XCTAssertTrue(s.report().contains("next: Call inspect"))
+        s.controls["1.1"] = Control(node: AXUIElementCreateSystemWide(), role: "AXButton", label: "Send")
+        XCTAssertTrue(s.report().contains("still work"))
     }
 
     @MainActor func testLogTellsTheTruthAboutDecisions() {

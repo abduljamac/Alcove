@@ -4,7 +4,7 @@ import AppKit
 extension Spaces {
     func process(_ req: Request, send: @escaping (Reply) -> Void) throws {
         if req.command == "start" { return try start(req, send) }
-        let mine = all.filter { $0.access.owner == req.client }
+        let mine = all.filter { $0.access.owner == req.client || $0.applicant == req.client }
         let s: Space
         if !req["id"].isEmpty {
             guard let found = mine.first(where: { $0.id == req["id"] }) else {
@@ -13,6 +13,10 @@ extension Spaces {
             s = found
         } else {
             let live = mine.filter { !$0.phase.terminal }
+            if live.isEmpty, let no = all.first(where: { $0.refused.contains(req.client) }) {
+                no.refused.remove(req.client)
+                throw refusal(no)
+            }
             if req.command == "status" && live.count != 1 {
                 let list = (live.isEmpty ? Array(mine.prefix(3)) : live).map { $0.report() }
                 send(Reply(list.isEmpty ? "You have no Spaces. Call start." : list.joined(separator: "\n\n")))
@@ -24,10 +28,21 @@ extension Spaces {
             }
             s = only
         }
-        try s.access.require(req.client, command: req.command)
-        if req.command == "status" { return hold(s, req.command, send) }
-        if req.command == "finish" {
+        if s.applicant == req.client && s.access.owner != req.client {
+            guard req.command == "finish" else {
+                guard req.command == "status" else { throw Problem("The user has not let you in yet. Call status.") }
+                return hold(s, req, send)
+            }
             s.pending = nil
+            s.waiters.removeAll { $0.client == req.client }
+            s.transition(.working, "\(req.label ?? "An agent") stopped asking to join")
+            update()
+            return send(Reply("You are no longer asking to join \(s.title)."))
+        }
+        try s.access.require(req.client, command: req.command)
+        if req.command == "status" { return hold(s, req, send) }
+        if req.command == "finish" {
+            s.dropRequest()
             if s.phase == .review || s.phase == .waiting || s.setup.autoStop || s.phase == .completed {
                 stop(s, req["summary"], end: .completed)
             } else {
@@ -50,7 +65,7 @@ extension Spaces {
         case "ask":
             s.pending = .question(req["question"])
             s.transition(.waiting, "Waiting for your answer")
-            hold(s, req.command, send)
+            hold(s, req, send)
             update()
         case "inspect": inspect(s, target, display, "", send)
         case "read":
@@ -111,7 +126,7 @@ extension Spaces {
             } else {
                 apply(s, steps)
             }
-            hold(s, req.command, send)
+            hold(s, req, send)
             if s.setup.confirm { update() } else { recordProgress() }
         default: throw Problem("Unsupported command.")
         }
@@ -126,10 +141,10 @@ extension Spaces {
             guard s.phase == .working, s.setup.target != nil, !s.busy else {
                 throw Problem("Another Space is called \(s.title). Choose a different name.")
             }
-            s.pending = .attach(previous: s.access.owner, label: s.label)
-            s.rebind(req.client, req.label)
-            s.transition(.review, "\(s.agent) asked to join")
-            hold(s, req.command, send)
+            s.refused.remove(req.client)
+            s.pending = .attach(client: req.client, label: req.label)
+            s.transition(.review, "\(req.label ?? "An agent") asked to join")
+            hold(s, req, send)
             update()
             return
         }
@@ -137,7 +152,7 @@ extension Spaces {
         let s = Space(Setup(name: name, task: req["task"]), owner: req.client, label: req.label)
         s.hint = req["app"]
         insert(s)
-        hold(s, req.command, send)
+        hold(s, req, send)
         update()
     }
 
@@ -173,8 +188,8 @@ extension Spaces {
     }
 
     /// Keep the reply open until there is something to say, so agents never poll.
-    private func hold(_ s: Space, _ command: String, _ send: @escaping (Reply) -> Void) {
-        let waiter = Waiter(command: command, send: send)
+    private func hold(_ s: Space, _ req: Request, _ send: @escaping (Reply) -> Void) {
+        let waiter = Waiter(client: req.client, command: req.command, send: send)
         s.waiters.append(waiter)
         settle(s)
         guard s.waiters.contains(where: { $0.id == waiter.id }) else { return }
@@ -185,17 +200,31 @@ extension Spaces {
         }
     }
 
+    private func refusal(_ s: Space) -> Problem {
+        Problem("The user did not let you join \(s.title). Do not ask again unless they tell you to.")
+    }
+
     func settle(_ s: Space) {
+        // Whoever does not hold the Space learns that and nothing else.
+        let outsiders = s.waiters.filter { ![s.access.owner, s.applicant].contains($0.client) }
+        s.waiters.removeAll { waiter in outsiders.contains { $0.id == waiter.id } }
+        for waiter in outsiders {
+            let lost = "\(s.title) is no longer yours. Call start if you need a new Space."
+            waiter.send(.error(s.refused.contains(waiter.client) ? String(describing: refusal(s)) : lost))
+        }
+        s.refused.subtract(outsiders.map(\.client))
         guard !s.busy, s.pending == nil, s.phase != .starting else { return }
         // Someone checking on a paused Space wants to know when it resumes.
         let ready = s.waiters.filter { s.phase != .paused || $0.command != "status" }
         guard !ready.isEmpty else { return }
         s.waiters.removeAll { waiter in ready.contains { $0.id == waiter.id } }
         for waiter in ready {
-            let showsWindow = waiter.command == "start" || waiter.command == "press"
-            if showsWindow, s.phase == .working, !s.busy, let target = s.setup.target, let display = s.displayID {
+            // A press clears the refs. If they are still here, the user said no and nothing changed.
+            let news = waiter.command == "start" || (waiter.command == "press" && s.controls.isEmpty)
+            if news, s.phase == .working, !s.busy, let target = s.setup.target, let display = s.displayID {
                 inspect(
-                    s, target, display, s.report(next: "Use the refs below with set and press. Call finish when done.") + "\n\n",
+                    s, target, display,
+                    s.report(next: "Use the refs below with set and press. Call finish when done.") + "\n\n",
                     waiter.send)
             } else {
                 let ok = s.phase != .unavailable && (s.phase != .paused || waiter.command == "status")
