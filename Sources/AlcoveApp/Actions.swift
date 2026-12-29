@@ -87,9 +87,11 @@ extension Spaces {
             s.busy = true
             Task {
                 do {
-                    let png = try await target.snapshot(display)
+                    let png = try await picture(target, display)
                     s.busy = false
                     guard s.access.revision == revision else { throw Problem("The Space changed. " + s.phase.next) }
+                    // The user may have turned pictures off while this one was being taken.
+                    guard s.setup.snapshots else { throw Problem("The user did not allow images. Use inspect.") }
                     send(Reply("The window now.", png: png))
                 } catch {
                     s.busy = false

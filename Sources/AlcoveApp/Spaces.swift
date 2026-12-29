@@ -30,7 +30,9 @@ struct Setup {
     /// Short, because agents repeat it in every call. Ownership is what grants access.
     let id = String(UUID().uuidString.prefix(8).lowercased())
     var setup: Setup
-    var access: Access
+    /// Whoever owns the Space and what state it is in. Any change to either stops what was under way.
+    var access: Access { didSet { gate.close() } }
+    let gate = Gate()
     var lifetime = Lifetime()
     var phase: Phase { access.phase }
     var pending: Pending?
@@ -62,6 +64,8 @@ struct Setup {
     var unannounced = false
     /// No agent has worked here yet, so the first to ask can have it.
     var fresh = true
+    /// The user pressed Pause before it got to work, so it starts paused. Pressing Start undoes that.
+    var held = false
     /// What happened to the window when the Space ended.
     var returned = ""
     var log: [(Date, String)] = []
@@ -203,23 +207,39 @@ struct Waiter {
         guard AppFinder.userIsHere else { return false }
         return (try? await target.run { target.hasKeyboard }) == true
     }
+    var picture: (WindowTarget, CGDirectDisplayID) async throws -> Data = { try await $0.snapshot($1) }
     var find: (String, Set<CGWindowID>) async throws -> WindowTarget = { try await AppFinder.find($0, used: $1) }
+    /// A screen of its own that works. Never one the user looks at.
+    var usable: (CGDirectDisplayID) -> Bool = {
+        CGDisplayIsActive($0) != 0 && CGDisplayIsInMirrorSet($0) == 0 && $0 != CGMainDisplayID()
+    }
     lazy var connect: (Space) async -> Void = { [weak self] in await self?.makeScreen($0) }
     private static let noAccess = "alcove needs Accessibility to use your windows."
     private static let yours = "This is the window you are using. alcove takes it when you switch to another app."
     /// Watches the helper of each agent, by the client name it uses.
     private var helpers = [String: DispatchSourceProcess]()
     var connectionIssue: String?
-    /// Agents the user said no to. Each needs one click before it can start again.
-    private(set) var stopped = Set<String>()
+    /// Agents the user said no to, and when. Each needs one click before it can start again, also after
+    /// alcove has been closed and opened, because an agent can open it.
+    private(set) var stopped: [String: Date] { didSet { memory?.set(stopped, forKey: "Stopped") } }
     /// Agents alcove knew before the user last stopped one. An agent can come back under a new name, so for
     /// an hour after a Stop anyone new needs the click too.
     private var known = Set<String>()
     private var guarded = [CGWindowID: (confirm: Bool, snapshots: Bool)]()
-    private var lastStop = Date.distantPast
+    private var lastStop: Date { didSet { memory?.set(lastStop, forKey: "LastStop") } }
+    /// Nil in tests, which must not leave anything behind.
+    private let memory: UserDefaults?
     /// The user's own rules for every Space an agent works in, from the menu.
     var askFirst = UserDefaults.standard.bool(forKey: "AskFirst") { didSet { applyRules() } }
     var noPictures = UserDefaults.standard.bool(forKey: "NoPictures") { didSet { applyRules() } }
+    init(memory: UserDefaults? = nil) {
+        self.memory = memory
+        lastStop = memory?.object(forKey: "LastStop") as? Date ?? .distantPast
+        let old = Date() - 30 * 24 * 60 * 60
+        // The name of an MCP agent is never used again once it closes.
+        stopped = (memory?.dictionary(forKey: "Stopped") as? [String: Date] ?? [:])
+            .filter { !$0.key.hasPrefix(MCP.prefix) || $0.value > old }
+    }
     var active: [Space] { all.filter { $0.display != nil || $0.pending != nil || $0.phase == .starting } }
     func listen() {
         do {
@@ -267,9 +287,7 @@ struct Waiter {
                 continue
             }
             guard let display = s.displayID, s.phase != .starting else { continue }
-            if CGDisplayIsActive(display) == 0 || CGDisplayIsInMirrorSet(display) != 0
-                || display == CGMainDisplayID()
-            {
+            if !usable(display) {
                 if s.preview.display != nil { s.preview.stop() }
                 pause(s, "Virtual display unavailable. Check Displays in System Settings.")
             } else if s.setup.target != nil && !AXIsProcessTrusted() {
@@ -319,6 +337,7 @@ struct Waiter {
         }
         let s = requested ?? Space(setup)
         if requested == nil { insert(s) }
+        s.held = false
         begin(s, setup)
     }
     /// From an agent's request to a screen, with nothing for the user to do. Only trouble brings up the list.
@@ -335,16 +354,21 @@ struct Waiter {
         Task { [weak self] in
             guard let self else { return }
             do {
-                var target = try await find(hint, used)
-                // Another agent may have been given the same window in the meantime.
-                if used.contains(target.id) { target = try await find(hint, used) }
-                let chosen = target
-                let size = try await chosen.run { chosen.size }
-                guard s.access.revision == revision else { return }
-                guard !used.contains(chosen.id) else { throw Problem("That window already belongs to a Space.") }
-                // Only when the app has no other window. Nobody wants the page they are reading to vanish.
-                let taken = await inUse(chosen)
-                guard s.access.revision == revision else { return }
+                var chosen = try await find(hint, used)
+                var size = CGSize.zero
+                var taken = false
+                // Another agent can be given the same window during any of these waits. So look once more after
+                // the last one, and from there to begin() nothing may wait.
+                for again in [true, true, false] {
+                    let target = chosen
+                    size = try await target.run { target.size }
+                    // Only when the app has no other window. Nobody wants the page they are reading to vanish.
+                    taken = await inUse(target)
+                    guard s.access.revision == revision else { return }
+                    guard used.contains(chosen.id) else { break }
+                    guard again else { throw Problem("That window already belongs to a Space.") }
+                    chosen = try await find(hint, used)
+                }
                 if taken {
                     s.awaited = chosen
                     return ask(s, Self.yours)
@@ -379,6 +403,8 @@ struct Waiter {
     }
     private func begin(_ s: Space, _ setup: Setup) {
         s.setup = setup
+        // The sheet may have been open since before the user changed the menu.
+        if s.access.owner != nil { applyRules(s) }
         s.pending = nil
         s.trouble = ""
         s.awaited = nil
@@ -417,8 +443,7 @@ struct Waiter {
             guard live() else { return }
         }
         do {
-            guard CGDisplayIsActive(id) != 0, CGDisplayIsInMirrorSet(id) == 0,
-                id != CGMainDisplayID(), let mode = CGDisplayCopyDisplayMode(id),
+            guard usable(id), let mode = CGDisplayCopyDisplayMode(id),
                 mode.width == setup.mode.width, mode.height == setup.mode.height,
                 mode.pixelWidth == setup.mode.width * setup.scale
             else {
@@ -428,19 +453,10 @@ struct Waiter {
                 let free = await AppFinder.release(target, used: used, while: live)
                 guard live() else { return }
                 guard free else { throw Problem("This window still has your keyboard. Click another window, then press Start.") }
-                try await put(target, on: id, while: live)
+                try await put(target, on: id, for: s, while: live)
                 guard live() else { return }
             }
-            s.preview.display = id
-            s.owes = setup.target != nil
-            s.unannounced = s.access.owner != nil
-            let app = setup.target?.app.localizedName
-            s.transition(
-                .working,
-                s.access.owner == nil
-                    ? app == nil ? "Screen connected" : "Window ready"
-                    : "\(s.agent) is working " + (app.map { "in " + $0 } ?? "on a new screen"))
-            update()
+            ready(s, on: id)
         } catch {
             guard live() else { return }
             let why = String(describing: error)
@@ -449,11 +465,33 @@ struct Waiter {
             ask(s, why)
         }
     }
+    /// The screen is there, with its window on it. From here the agent can work.
+    func ready(_ s: Space, on id: CGDirectDisplayID) {
+        s.preview.display = id
+        s.owes = s.setup.target != nil
+        s.unannounced = s.access.owner != nil && !s.held
+        let app = s.setup.target?.app.localizedName
+        if s.held {
+            s.transition(.paused, "Paused by you")
+        } else {
+            s.transition(
+                .working,
+                s.access.owner == nil
+                    ? app == nil ? "Screen connected" : "Window ready"
+                    : "\(s.agent) is working " + (app.map { "in " + $0 } ?? "on a new screen"))
+        }
+        s.held = false
+        update()
+    }
     /// Apps move their windows in their own time. Look often, and ask a second time before giving up.
-    private func put(_ target: WindowTarget, on id: CGDirectDisplayID, while live: () -> Bool) async throws {
+    private func put(
+        _ target: WindowTarget, on id: CGDirectDisplayID, for s: Space, while live: () -> Bool
+    ) async throws {
+        guard live() else { return }
+        let open = s.gate.pass()
         for _ in 0..<2 {
             guard live() else { return }
-            try await target.run { try target.place(on: id) }
+            try await target.run { try target.place(on: id, while: open) }
             for _ in 0..<15 {
                 guard live() else { return }
                 if (try? await target.run({ try target.verify(id) })) != nil { return }
@@ -496,7 +534,13 @@ struct Waiter {
         s.transition(end, reason)
         update()
     }
-    private func applyRules() { for s in active where s.access.owner != nil { applyRules(s) } }
+    private func applyRules() {
+        for s in active where s.access.owner != nil {
+            // Changes that are under way and that nobody was asked about stop here. The agent can ask for the rest.
+            if askFirst, !s.setup.confirm, s.phase == .working, s.busy { s.gate.close() }
+            applyRules(s)
+        }
+    }
     /// Only ever stricter than what the Space already has.
     func applyRules(_ s: Space) {
         if askFirst { s.setup.confirm = true }
@@ -504,7 +548,7 @@ struct Waiter {
     }
     /// Whether the user has to let this agent start. Nil if not, otherwise whether it is a new face.
     func needsClick(_ client: String) -> Bool? {
-        if stopped.contains(client) { return false }
+        if stopped[client] != nil { return false }
         return known.contains(client) || Date().timeIntervalSince(lastStop) > 60 * 60 ? nil : true
     }
     func meet(_ client: String) {
@@ -513,12 +557,12 @@ struct Waiter {
         known.insert(client)
     }
     private func refuse(_ client: String) {
-        stopped.insert(client)
+        stopped[client] = Date()
         known.remove(client)
         lastStop = Date()
     }
     private func welcome(_ client: String) {
-        stopped.remove(client)
+        stopped[client] = nil
         known.insert(client)
     }
     /// The user pressed Stop. That is a no to an agent that was still at work, not only to this Space.
@@ -537,12 +581,30 @@ struct Waiter {
         changed = {}
         for s in active { stop(s, force: true) }
     }
+    func pauseAll() { for s in active where s.access.owner != nil { pause(s) } }
     func pause(_ s: Space, _ reason: String = "Paused by you") {
-        guard s.display != nil, s.canPause else { return }
+        // Not at work yet, but about to be.
+        if s.phase == .starting {
+            s.held = true
+            s.note("Pausing as soon as it is ready")
+            return update()
+        }
+        // It carries on by itself once the user leaves the window or allows Accessibility.
+        if case .start = s.pending { s.held = true }
+        let resuming = s.phase == .paused && s.busy
+        guard s.display != nil, s.canPause || resuming else { return }
         s.dropRequest()
         s.transition(.paused, reason)
-        // Whatever is left of a batch of edits stops here.
-        s.setup.target?.interrupt {}
+        // Whatever is left of a batch of edits stops here, or of a window's way back to its Space.
+        s.setup.target?.interrupt {
+            if resuming && s.helping { _ = s.setup.target?.restore(from: s.displayID) }
+        }
+        update()
+    }
+    /// The screen and window stay. The agent has to ask to come back.
+    func disconnect(_ s: Space) {
+        s.rebind(nil, nil)
+        s.transition(.working, "Agent disconnected")
         update()
     }
     func takeControl(_ s: Space) {
@@ -573,9 +635,7 @@ struct Waiter {
                 self.update()
             }
             do {
-                guard CGDisplayIsActive(id) != 0, CGDisplayIsInMirrorSet(id) == 0, CGMainDisplayID() != id else {
-                    throw Problem("The virtual display is unavailable.")
-                }
+                guard self.usable(id) else { throw Problem("The virtual display is unavailable.") }
                 if let target = s.setup.target {
                     if s.helping {
                         let free = await AppFinder.release(target, used: self.used, while: live)
@@ -583,7 +643,7 @@ struct Waiter {
                         guard free else {
                             throw Problem("This window still has your keyboard. Click another window, then try again.")
                         }
-                        try await self.put(target, on: id, while: live)
+                        try await self.put(target, on: id, for: s, while: live)
                     }
                     guard live() else { return }
                     try await target.run { try target.verify(id) }
@@ -634,7 +694,7 @@ struct Waiter {
     }
     private func gone(_ client: String) {
         helpers.removeValue(forKey: client)?.cancel()
-        stopped.remove(client)
+        stopped[client] = nil
         known.remove(client)
         for s in active where s.applicant == client { _ = withdraw(s, client) }
         for s in active where s.access.owner == client && !s.phase.terminal { finish(s, "The agent has closed") }
@@ -649,13 +709,12 @@ struct Waiter {
             if case .again = pending, allow { return open(s) }
             stop(s, "The user said no to this request.")
             return
-        case .attach(let client, let label, _):
+        case .attach(let client, let label, let task):
             if allow {
                 welcome(client)
                 applyRules(s)
-            }
-            if allow {
                 s.rebind(client, label)
+                s.setup.task = task
             } else {
                 s.refused.insert(client)
                 s.closed = true
@@ -682,6 +741,7 @@ struct Waiter {
         let pressed = steps.contains { $0.text == nil }
         let revision = s.access.revision
         let live = { s.access.revision == revision }
+        let open = s.gate.pass()
         Task { [weak self] in
             do {
                 // Some apps take the keyboard for themselves. The user cannot see this window, so hand it back.
@@ -692,7 +752,7 @@ struct Waiter {
                     self?.update()
                     return
                 }
-                let done = try await target.run { try target.perform(steps, display: display) }
+                let done = try await target.run { try target.perform(steps, display: display, while: open) }
                 for (ref, text) in done.values {
                     s.controls[ref]?.text = text
                     s.controls[ref]?.seen = true

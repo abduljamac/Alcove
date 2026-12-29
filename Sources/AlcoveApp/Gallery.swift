@@ -212,9 +212,7 @@ extension App {
             }
             if s.access.owner != nil {
                 action.button("Disconnect agent", 151, action.h - 48, 142) { [weak self] in
-                    s.rebind(nil, nil)
-                    s.transition(.working, "Agent disconnected")
-                    self?.spaces.update()
+                    self?.spaces.disconnect(s)
                 }
             }
         } else if s.phase.terminal && s.display == nil {

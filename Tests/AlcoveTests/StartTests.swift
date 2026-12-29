@@ -204,6 +204,158 @@ final class StartTests: XCTestCase {
         XCTAssertTrue(try start("c", "Four").setup.confirm)
     }
 
+    @MainActor func testPauseAlsoCatchesAnAgentThatIsNotAtWorkYet() throws {
+        let store = makeStore { throw Problem("Not asked for") }
+        var finish = [() -> Void]()
+        store.connect = { s in finish.append { store.ready(s, on: 1) } }
+        store.usable = { _ in true }
+        var replies = [Reply]()
+        try call(store, "a", "start", ["name": "One", "task": "x"]) { replies.append($0) }
+        let s = try XCTUnwrap(store.active.first)
+        s.display = try Fixture().display()
+        wait("The screen is on its way") { finish.count == 1 }
+        store.pauseAll()
+        finish[0]()
+        XCTAssertEqual(s.phase, .paused, "It never gets to work")
+        XCTAssertFalse(s.unannounced)
+        XCTAssertEqual(replies.map(\.ok), [false])
+        XCTAssertThrowsError(try call(store, "a", "ask", ["question": "Now?"]))
+
+        store.resume(s)
+        store.pauseAll()
+        wait("The resume is over") { !s.busy }
+        XCTAssertEqual(s.phase, .paused, "Pause wins from a resume that is under way")
+        store.resume(s)
+        wait("It carries on when asked to") { s.phase == .working }
+    }
+
+    @MainActor func testPauseAlsoCatchesAnAgentThatWaitsForItsWindow() throws {
+        let fixture = try Fixture()
+        let store = makeStore { fixture.target }
+        var here = true
+        store.inUse = { _ in here }
+        store.connect = { store.ready($0, on: 1) }
+        func start(_ name: String) throws -> Space {
+            try call(store, "a", "start", ["name": name, "task": "x", "app": "Fixture"])
+            let s = try XCTUnwrap(store.all.first { $0.title == name })
+            wait("The user is nudged") { s.pending != nil }
+            return s
+        }
+        let one = try start("One")
+        store.pauseAll()
+        here = false
+        store.check()
+        wait("It has its window") { one.setup.target != nil && one.phase != .starting }
+        XCTAssertEqual(one.phase, .paused, "Leaving the window does not undo the pause")
+        store.stop(one)
+        here = true
+        let two = try start("Two")
+        store.pauseAll()
+        var setup = two.setup
+        setup.target = fixture.target
+        try store.create(setup, requested: two)
+        wait("It has its window") { two.phase != .starting }
+        XCTAssertEqual(two.phase, .working, "The user pressed Start")
+    }
+
+    @MainActor func testTwoAgentsNeverGetTheSameWindow() throws {
+        let fixture = try Fixture()
+        let store = makeStore { fixture.target }
+        var looking = 0
+        // Both are past the first look before either is given the window.
+        store.inUse = { _ in
+            looking += 1
+            while looking < 2 { try? await Task.sleep(nanoseconds: 1_000_000) }
+            return false
+        }
+        for client in ["a", "b"] { try call(store, client, "start", ["name": client, "task": "x", "app": "Fixture"]) }
+        wait("Both are settled") { store.active.allSatisfy { $0.pending != nil || $0.setup.target != nil } }
+        XCTAssertEqual(store.active.compactMap(\.setup.target).count, 1)
+        XCTAssertTrue(store.active.contains { $0.trouble.contains("already belongs") })
+    }
+
+    @MainActor func testTheMenuWinsFromASheetThatWasAlreadyOpen() throws {
+        let fixture = try Fixture()
+        let store = makeStore { throw Problem("Choose one.") }
+        try call(store, "a", "start", ["name": "One", "task": "x", "app": "Fixture"])
+        let s = try XCTUnwrap(store.active.first)
+        wait("The user is asked") { s.pending != nil }
+        var sheet = s.setup
+        sheet.target = fixture.target
+        store.askFirst = true
+        store.noPictures = true
+        try store.create(sheet, requested: s)
+        XCTAssertTrue(s.setup.confirm)
+        XCTAssertFalse(s.setup.snapshots)
+    }
+
+    @MainActor func testTurningPicturesOffAlsoStopsTheOneBeingTaken() throws {
+        let store = makeStore { throw Problem("Not asked for") }
+        let s = Space(Setup(name: "One", target: try Fixture().target), owner: "a")
+        s.display = try Fixture().display()
+        s.pending = nil
+        s.transition(.working, "Working")
+        store.insert(s)
+        var replies = [Reply]()
+        store.picture = { _, _ in Data([1]) }
+        try call(store, "a", "snapshot") { replies.append($0) }
+        wait("A picture") { replies.count == 1 }
+        XCTAssertNotNil(replies[0].png)
+        store.picture = { _, _ in
+            store.noPictures = true
+            return Data([1])
+        }
+        try call(store, "a", "snapshot") { replies.append($0) }
+        wait("An answer") { replies.count == 2 }
+        XCTAssertNil(replies[1].png)
+        XCTAssertFalse(replies[1].ok)
+    }
+
+    @MainActor func testAskingFirstStopsChangesNobodyWasAskedAbout() throws {
+        let store = makeStore { throw Problem("Not asked for") }
+        let s = Space(Setup(name: "One"), owner: "a")
+        s.display = try Fixture().display()
+        s.pending = nil
+        s.transition(.working, "Working")
+        s.busy = true
+        store.insert(s)
+        let unasked = s.gate.pass()
+        store.askFirst = true
+        XCTAssertFalse(unasked())
+        let approved = s.gate.pass()
+        store.noPictures = true
+        store.askFirst = true
+        XCTAssertTrue(approved(), "What the user said yes to carries on")
+    }
+
+    /// An agent can open alcove, so quitting it must not wipe the slate.
+    @MainActor func testAStopIsRememberedWhenAlcoveIsOpenedAgain() throws {
+        let name = "alcove-test-" + UUID().uuidString
+        let memory = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { memory.removePersistentDomain(forName: name) }
+        func open() -> Spaces {
+            let store = Spaces(memory: memory)
+            store.connect = { _ in }
+            return store
+        }
+        var store = open()
+        XCTAssertNil(store.needsClick("a"))
+        try call(store, "a", "start", ["name": "One", "task": "x"])
+        store.stopByUser(try XCTUnwrap(store.active.first))
+        store = open()
+        XCTAssertEqual(store.needsClick("a"), false)
+        XCTAssertEqual(store.needsClick("someone new"), true)
+        try call(store, "a", "start", ["name": "Two", "task": "x"])
+        let two = try XCTUnwrap(store.active.first)
+        XCTAssertEqual(two.phase, .review)
+        store.decide(two, allow: true)
+        store = open()
+        XCTAssertNotEqual(store.needsClick("a"), false, "The click is remembered too")
+        // Names of agents that are long gone do not pile up.
+        memory.set([MCP.prefix + "old": Date() - 90 * 24 * 60 * 60, "cli-old": .distantPast], forKey: "Stopped")
+        XCTAssertEqual(Array(open().stopped.keys), ["cli-old"])
+    }
+
     @MainActor func testTheUsersRulesStayWithTheWindow() throws {
         let fixture = try Fixture()
         let store = makeStore { fixture.target }
@@ -261,7 +413,14 @@ final class StartTests: XCTestCase {
         XCTAssertEqual(Outline.plain("pay \u{202E}001 to Ada", mark: true), "pay \u{FFFD}001 to Ada")
         XCTAssertEqual(Outline.plain("\u{200E}WhatsApp"), "WhatsApp")
         XCTAssertEqual(Outline.plain("ok\u{E0041}\u{E0042}"), "ok", "Letters only a model can see")
-        XCTAssertEqual(Outline.plain("Zoë 👩‍💻 日本語"), "Zoë 👩‍💻 日本語")
+        for text in ["Zoë 👩‍💻 日本語", "👁️‍🗨️ ❤️", "می\u{200C}خواهم", "\u{6DD}"] { XCTAssertEqual(Outline.plain(text), text) }
+        for code in [0xAD, 0x34F, 0x115F, 0x2066, 0x3164, 0xFE01, 0xFFA0, 0xFFF9, 0xE0100, 0xE01EF] as [UInt32] {
+            let sly = "ok" + String(Character(Unicode.Scalar(code)!))
+            XCTAssertEqual(Outline.plain(sly), "ok", String(code, radix: 16))
+            XCTAssertEqual(Outline.plain(sly, mark: true), "ok\u{FFFD}", String(code, radix: 16))
+        }
+        XCTAssertEqual(Outline.plain("a\u{200C}\u{200D}\u{200C}b"), "a\u{200C}b", "A row of them could spell something")
+        XCTAssertEqual(Outline.plain("a\u{FE0F}\u{FE0E}\u{FE0F}b"), "a\u{FE0F}b")
         let request = try Request("a", "start", ["name": "A\nstate: working", "task": "x"], label: "Claude\nCode")
         XCTAssertEqual(request["name"], "A state: working")
         XCTAssertEqual(request.label, "Claude Code")
@@ -321,8 +480,25 @@ final class StartTests: XCTestCase {
         XCTAssertEqual(s.access.owner, "a")
         XCTAssertTrue(s.requestText.contains("Send the invoice"))
         store.decide(s, allow: false)
+        try call(store, "a", "finish", ["summary": "Done"])
+        XCTAssertTrue(store.active.isEmpty)
+    }
+
+    @MainActor func testTakingOverBringsItsOwnTask() throws {
+        let store = makeStore { throw Problem("Not needed") }
+        let s = Space(Setup(name: "Shared", task: "Read the notes", target: try Fixture().target), owner: "a")
+        s.display = try Fixture().display()
+        s.pending = nil
+        s.transition(.working, "Working")
+        store.insert(s)
+        try call(store, "b", "start", ["name": "Shared", "task": "Send the invoice"])
+        XCTAssertEqual(s.setup.task, "Read the notes")
+        store.decide(s, allow: true)
+        XCTAssertEqual(s.access.owner, "b")
+        XCTAssertEqual(s.setup.task, "Send the invoice", "The user watches what is really going on")
         // Once the user disconnects an agent, it cannot simply walk back in.
-        s.rebind(nil, nil)
+        store.disconnect(s)
+        XCTAssertNil(s.access.owner)
         XCTAssertFalse(s.awaitsAgent)
     }
 
@@ -435,11 +611,11 @@ final class WindowTests: XCTestCase {
         let fixture = try Fixture()
         let (ref, name) = try control("Name", fixture.target.inspect(1, round: 1).1)
         fixture.field.stringValue = "xyz"
-        let lost = try fixture.target.perform([Action(ref: ref, control: name, text: "agent")], display: 1)
+        let lost = try fixture.target.perform([Action(ref: ref, control: name, text: "agent")], display: 1, while: { true })
         XCTAssertTrue(lost.problem?.contains("changed since") == true)
         XCTAssertEqual(fixture.field.stringValue, "xyz")
         let (_, fresh) = try control("Name", fixture.target.inspect(1, round: 2).1)
-        let done = try fixture.target.perform([Action(ref: ref, control: fresh, text: "agent")], display: 1)
+        let done = try fixture.target.perform([Action(ref: ref, control: fresh, text: "agent")], display: 1, while: { true })
         XCTAssertNil(done.problem)
         XCTAssertEqual(done.values, [ref: "agent"])
         XCTAssertEqual(fixture.field.stringValue, "agent")
@@ -452,10 +628,10 @@ final class WindowTests: XCTestCase {
         let (ref, name) = try control("Name", items)
         let (other, send) = try control("Send", items)
         let steps = [Action(ref: ref, control: name, text: "Ada"), Action(ref: other, control: send, text: "no")]
-        let done = try fixture.target.perform(steps, display: 1)
+        let done = try fixture.target.perform(steps, display: 1, while: { true })
         XCTAssertTrue(done.problem?.contains("Steps before it were done") == true)
         XCTAssertEqual(done.values, [ref: "Ada"], "So the agent can try the first field again")
-        XCTAssertNil(try fixture.target.perform([Action(ref: other, control: send, text: nil)], display: 1).problem)
+        XCTAssertNil(try fixture.target.perform([Action(ref: other, control: send, text: nil)], display: 1, while: { true }).problem)
         XCTAssertEqual(fixture.presses, 1)
     }
 
@@ -508,10 +684,68 @@ final class WindowTests: XCTestCase {
         Task.detached { try? await fixture.target.run { held.wait() } }
         RunLoop.main.run(until: Date() + 0.1)
         store.pause(s)
-        let done = try fixture.target.perform([Action(ref: ref, control: name, text: "late")], display: 1)
+        let done = try fixture.target.perform([Action(ref: ref, control: name, text: "late")], display: 1, while: { true })
         held.signal()
         XCTAssertNotNil(done.problem)
         XCTAssertEqual(fixture.field.stringValue, "abc")
+    }
+
+    /// The app answers its checks slowly, and the user steps in just before the change itself.
+    @MainActor func testSteppingInDuringTheChecksStopsTheChange() throws {
+        let ways: [(String, (Spaces, Space) -> Void)] = [
+            ("pause", { $0.pause($1) }), ("take control", { $0.takeControl($1) }), ("stop", { $0.stop($1) }),
+            ("disconnect", { $0.disconnect($1) }),
+        ]
+        let changes: [(label: String, text: String?)] = [("Name", "late"), ("Send", nil)]
+        for (name, stepIn) in ways {
+            for change in changes {
+                let fixture = try Fixture()
+                fixture.button("Send")
+                let s = Space(Setup(name: "Form", target: fixture.target), owner: "a")
+                s.display = try fixture.display()
+                s.pending = nil
+                s.transition(.working, "Working")
+                let store = Spaces()
+                store.insert(s)
+                let (ref, item) = try control(change.label, fixture.target.inspect(1, round: 1).1)
+                let open = s.gate.pass()
+                var fired = false
+                fixture.target.bounds = { _ in
+                    if !fired {
+                        fired = true
+                        MainActor.assumeIsolated { stepIn(store, s) }
+                    }
+                    return CGRect(x: -9000, y: -9000, width: 20000, height: 20000)
+                }
+                let step = Action(ref: ref, control: item, text: change.text)
+                let done = try fixture.target.perform([step], display: 1, while: open)
+                let what = "\(name), \(change.label): \(done.problem ?? "done")"
+                XCTAssertTrue(done.problem?.contains("Stopped before") == true, what)
+                XCTAssertEqual(fixture.field.stringValue, "abc", what)
+                XCTAssertEqual(fixture.presses, 0, what)
+            }
+        }
+    }
+
+    @MainActor func testAControlThatMovedToAnotherWindowIsNotRead() throws {
+        /// Still answers after it moved, as a browser's tab does.
+        final class Tab: NSView {
+            var now: NSWindow?
+            override func accessibilityWindow() -> Any? { now ?? super.accessibilityWindow() }
+            override func accessibilityPerformPress() -> Bool { true }
+        }
+        let fixture = try Fixture()
+        let tab = Tab(frame: NSRect(x: 10, y: 150, width: 90, height: 20))
+        tab.setAccessibilityElement(true)
+        tab.setAccessibilityRole(.checkBox)
+        tab.setAccessibilityLabel("Tab")
+        tab.setAccessibilityValue(1)
+        fixture.window.contentView?.addSubview(tab)
+        let (_, item) = try control("Tab", fixture.target.inspect(1, round: 1).1)
+        XCTAssertEqual(try fixture.target.read(item, 1), "on")
+        let other = try Fixture()
+        tab.now = other.window
+        XCTAssertThrowsError(try fixture.target.read(item, 1))
     }
 
     @MainActor func testApproveWaitsUntilTheEnd() {

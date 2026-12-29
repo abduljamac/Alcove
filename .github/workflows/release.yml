@@ -70,7 +70,7 @@ jobs:
           make sign SIGN="$identity"
           make zip
           # The same check as install.sh, so a release that nobody could install never goes out.
-          codesign --verify --strict -R "$(sed -n 's/^readonly SIGNED_BY=//p' install.sh | tr -d "'")" .build/alcove.app
+          codesign --verify --deep --strict -R "$(sed -n 's/^readonly SIGNED_BY=//p' install.sh | tr -d "'")" .build/alcove.app
         env:
           CERTIFICATE: ${{ secrets.SIGNING_CERTIFICATE }}
           PASSWORD: ${{ secrets.SIGNING_PASSWORD }}

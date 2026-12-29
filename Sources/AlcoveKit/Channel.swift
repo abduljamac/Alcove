@@ -68,7 +68,9 @@ public struct LocalChannel: Sendable {
             setsockopt(fd, SOL_SOCKET, opt, &timeout, socklen_t(MemoryLayout<timeval>.size))
         }
     }
-    func write(_ data: Data, to fd: Int32) throws {
+    /// `within` covers the whole message, as it does for read.
+    func write(_ data: Data, to fd: Int32, within: TimeInterval = 30) throws {
+        let end = DispatchTime.now() + within
         var length = UInt32(data.count).bigEndian
         let header = Data(bytes: &length, count: 4)
         for part in [header, data] {
@@ -77,7 +79,7 @@ public struct LocalChannel: Sendable {
                 while i < buf.count {
                     let n = Darwin.write(fd, buf.baseAddress!.advanced(by: i), buf.count - i)
                     if n < 0 && errno == EINTR { continue }
-                    guard n > 0 else { throw Problem("Connection lost while writing.") }
+                    guard n > 0, DispatchTime.now() < end else { throw Problem("Connection lost while writing.") }
                     i += n
                 }
             }

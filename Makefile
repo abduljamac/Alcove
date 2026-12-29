@@ -25,7 +25,7 @@ app:
 sign:
 	codesign --force --options runtime --sign "$(SIGN)" $(CONTENTS)/MacOS/alcove
 	codesign --force --options runtime --sign "$(SIGN)" $(APP)
-	codesign --verify --strict $(APP)
+	codesign --verify --deep --strict $(APP)
 
 run: app
 	open $(APP)

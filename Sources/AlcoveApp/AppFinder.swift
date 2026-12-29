@@ -118,10 +118,10 @@ enum AppFinder {
     private static var typing: Bool {
         CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < 1.5
     }
-    /// Someone touched the keyboard, mouse or trackpad in the last minute.
+    /// Someone touched the keyboard, mouse or trackpad in the last five minutes. Reading takes a while.
     static var userIsHere: Bool {
         guard let any = CGEventType(rawValue: ~0) else { return true }
-        return CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: any) < 60
+        return CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: any) < 5 * 60
     }
 
     /// Moves the keyboard off a window that is about to leave the user's sight, so their next key

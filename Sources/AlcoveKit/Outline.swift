@@ -7,17 +7,28 @@ public enum Outline {
     /// or an agent reads something other than what is there. `mark` shows where they were.
     public static func plain(_ text: String, lines: Bool = false, mark: Bool = false) -> String {
         var out = String.UnicodeScalarView()
+        var last: UInt32 = 0
         for c in text.unicodeScalars {
             switch c.value {
             case 0x0A, 0x0D, 0x85, 0x2028, 0x2029: out.append(lines ? "\n" : " ")
-            case 0x09: out.append(" ")
-            case 0..<0x20, 0x7F..<0xA0, 0x061C, 0x200B, 0x200E, 0x200F, 0x202A...0x202E, 0x2060...0x206F, 0xFEFF,
-                0xE0000...0xE007F:
-                if mark { out.append("\u{FFFD}") }
+            // A tab, and a braille pattern without dots.
+            case 0x09, 0x2800: out.append(" ")
+            // Emoji and some languages need these two kinds, but never a row of them, which could spell something.
+            case joiners where !joiners.contains(last): out.append(c)
+            case styles where !joiners.contains(last) && !styles.contains(last): out.append(c)
+            case _ where hidden(c): if mark { out.append("\u{FFFD}") }
             default: out.append(c)
             }
+            last = c.value
         }
         return String(out)
+    }
+    private static let joiners: ClosedRange<UInt32> = 0x200C...0x200D
+    private static let styles: ClosedRange<UInt32> = 0xFE0E...0xFE0F
+    /// Unicode's own list of what is not meant to be seen, and two kinds it leaves out: controls and notes.
+    private static func hidden(_ c: Unicode.Scalar) -> Bool {
+        c.properties.isDefaultIgnorableCodePoint || c.properties.generalCategory == .control
+            || (0xFFF9...0xFFFB).contains(c.value)
     }
     public static func quote(_ text: String, limit: Int) -> String {
         guard !text.isEmpty else { return "" }

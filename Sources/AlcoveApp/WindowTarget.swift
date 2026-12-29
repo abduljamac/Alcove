@@ -27,6 +27,18 @@ private func rect(_ element: AXUIElement) -> CGRect? {
     return CGRect(origin: position, size: size)
 }
 
+/// Closes whenever the user steps in. Changes happen on another thread, which looks here just before each
+/// one, so whatever was allowed before that moment no longer goes through.
+final class Gate: Sendable {
+    private let closed = OSAllocatedUnfairLock(initialState: 0)
+    func close() { closed.withLock { $0 += 1 } }
+    /// True until the next time the gate closes.
+    func pass() -> @Sendable () -> Bool {
+        let now = closed.withLock { $0 }
+        return { [closed] in closed.withLock { $0 } == now }
+    }
+}
+
 struct Control {
     static let preview = 300
     let node: AXUIElement
@@ -178,8 +190,8 @@ final class WindowTarget: @unchecked Sendable {
         defer { moves.unlock() }
         return work()
     }
-    private func carryOn() throws {
-        if halted.withLock({ $0 }) { throw Problem("Stopped before it was done.") }
+    private func carryOn(_ open: () -> Bool = { true }) throws {
+        if halted.withLock({ $0 }) || !open() { throw Problem("Stopped before it was done.") }
     }
     static func available() -> [WindowTarget] {
         guard AXIsProcessTrusted() else { return [] }
@@ -232,10 +244,10 @@ final class WindowTarget: @unchecked Sendable {
         AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, size)
         return place()
     }
-    func place(on display: CGDirectDisplayID) throws {
+    func place(on display: CGDirectDisplayID, while open: () -> Bool = { true }) throws {
         moves.lock()
         defer { moves.unlock() }
-        try carryOn()
+        try carryOn(open)
         guard !ended, let frame = rect(window), id == AlcoveWindowID(window), let screen = bounds(display) else {
             throw Problem("Choose an open, movable window.")
         }
@@ -387,19 +399,23 @@ final class WindowTarget: @unchecked Sendable {
     }
     func read(_ control: Control, _ display: CGDirectDisplayID) throws -> String {
         try verify(display)
-        guard let current = Control(control.node), current.role == control.role else {
+        guard isInside(control), let current = Control(control.node), current.role == control.role else {
             throw Problem("That item has gone. Call inspect again.")
         }
         return current.value()
     }
+    /// An app can move a control to another window, such as a tab that is dragged out.
+    private func isInside(_ control: Control) -> Bool {
+        attr(control.node, kAXWindowAttribute).map { CFEqual($0, window) } ?? false
+    }
     /// Checks every step again just before doing it, and stops at the first that no longer matches.
-    func perform(_ steps: [Action], display: CGDirectDisplayID) throws -> Outcome {
+    func perform(_ steps: [Action], display: CGDirectDisplayID, while open: () -> Bool) throws -> Outcome {
         var done = Outcome()
         for (i, step) in steps.enumerated() {
             let control = step.control
             do {
-                try carryOn()
-                if let note = try perform(control, step.text, display) { done.notes.append(note) }
+                try carryOn(open)
+                if let note = try perform(control, step.text, display, open) { done.notes.append(note) }
                 if step.text != nil { done.values[step.ref] = control.value() }
             } catch let lost as WindowLost {
                 throw lost
@@ -411,16 +427,19 @@ final class WindowTarget: @unchecked Sendable {
         }
         return done
     }
-    private func perform(_ control: Control, _ value: String?, _ display: CGDirectDisplayID) throws -> String? {
+    /// The app can be slow to answer these checks, and the user may step in meanwhile. So the gate comes last.
+    private func perform(
+        _ control: Control, _ value: String?, _ display: CGDirectDisplayID, _ open: () -> Bool
+    ) throws -> String? {
         try verify(display, mutation: true)
-        guard let parent = attr(control.node, kAXWindowAttribute), CFEqual(parent, window),
-            var current = Control(control.node), current.label == control.label, current.role == control.role,
-            current.enabled
+        guard isInside(control), var current = Control(control.node), current.label == control.label,
+            current.role == control.role, current.enabled
         else { throw Problem("It changed since the last inspect.") }
         current.findActions()
         guard let value else {
             guard current.canPress else { throw Problem("It can no longer be pressed.") }
             AXUIElementSetMessagingTimeout(current.node, 3)
+            try carryOn(open)
             let result = AXUIElementPerformAction(current.node, kAXPressAction as CFString)
             // An app that opens a dialog often answers late, although the press worked.
             if result == .cannotComplete { return "The app has not confirmed the press. Check the window below." }
@@ -430,6 +449,7 @@ final class WindowTarget: @unchecked Sendable {
         guard current.canSet else { throw Problem("It can no longer be edited.") }
         // Anything typed here since the agent looked would be lost.
         guard current.value() == control.text else { throw Problem("Its text changed since the last inspect.") }
+        try carryOn(open)
         guard
             AXUIElementSetAttributeValue(current.node, kAXValueAttribute as CFString, value as CFString) == .success
         else { throw Problem("The app refused the text.") }

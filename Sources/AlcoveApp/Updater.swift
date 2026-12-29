@@ -128,15 +128,23 @@ struct Release: Equatable {
     private func replace() throws {
         guard let ready else { return }
         // It has been sitting in a folder that other programs can write to, so look at it again.
-        guard try Self.isSameApp(ready.app, as: home) else { throw Problem("The update changed after it was downloaded.") }
-        _ = try FileManager.default.replaceItemAt(home, withItemAt: ready.app, options: .usingNewMetadataOnly)
+        guard Self.isVersion(ready.version, ready.app), try Self.isSameApp(ready.app, as: home) else {
+            throw Problem("The update changed after it was downloaded.")
+        }
         let opener = Process()
         opener.executableURL = URL(fileURLWithPath: "/bin/sh")
         opener.arguments = [
             "-c", #"while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open -g "$2""#, "alcove",
             "\(getpid())", home.path,
         ]
+        // It waits for this copy to close. First, because without it the new one would never open.
         try opener.run()
+        do {
+            _ = try FileManager.default.replaceItemAt(home, withItemAt: ready.app, options: .usingNewMetadataOnly)
+        } catch {
+            opener.terminate()
+            throw error
+        }
         NSApp.terminate(nil)
     }
 
@@ -173,10 +181,7 @@ struct Release: Equatable {
             }
             try run("/usr/bin/ditto", ["-xk", zip.path, folder.path])
             let app = folder.appendingPathComponent("alcove.app")
-            let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
-            guard info?["CFBundleIdentifier"] as? String == Bundle.main.bundleIdentifier,
-                info?["CFBundleShortVersionString"] as? String == release.version
-            else { throw Problem("The download is not alcove \(release.version).") }
+            guard isVersion(release.version, app) else { throw Problem("The download is not alcove \(release.version).") }
             guard try isSameApp(app, as: home) else {
                 throw Problem(
                     "Version \(release.version) is not signed with the same certificate as this copy. If you trust it, install it yourself.")
@@ -191,6 +196,12 @@ struct Release: Equatable {
     nonisolated static func matches(_ data: Data, _ sum: String) -> Bool {
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         return sum.split(whereSeparator: \.isWhitespace).first.map { $0.lowercased() == digest } ?? false
+    }
+    /// An older release is signed just as well, so its number has to be right too.
+    nonisolated static func isVersion(_ version: String, _ app: URL, id: String? = Bundle.main.bundleIdentifier) -> Bool {
+        let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
+        return info?["CFBundleIdentifier"] as? String == id
+            && info?["CFBundleShortVersionString"] as? String == version
     }
     /// Whether macOS will see the new copy as this app. Throws if the new copy is damaged.
     nonisolated static func isSameApp(_ new: URL, as old: URL) throws -> Bool {

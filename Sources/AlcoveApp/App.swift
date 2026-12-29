@@ -3,7 +3,7 @@ import AppKit
 import Carbon.HIToolbox
 
 @MainActor final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSearchFieldDelegate {
-    let spaces = Spaces()
+    let spaces = Spaces(memory: .standard)
     let updater = Updater()
     private var started = Date()
     let window = NSWindow(
@@ -386,8 +386,7 @@ import Carbon.HIToolbox
         menu.addItem(MenuAction("New Space…", "n") { [weak self] in self?.compose() })
         menu.addItem(
             MenuAction("Pause all agents") { [weak self] in
-                guard let self else { return }
-                for s in spaces.active where s.access.owner != nil { spaces.pause(s) }
+                self?.spaces.pauseAll()
             })
         let ask = MenuAction("Ask Me Before Agents Change Anything") { [weak self] in
             guard let self else { return }

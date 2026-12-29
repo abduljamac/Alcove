@@ -11,8 +11,8 @@ Agents start by themselves, alcove keeps itself up to date, and the name is now 
 - Agents no longer ask before each change, and they can take pictures of the window. Both are in Options. You are nudged when something is wrong or the agent needs guidance.
 - An agent can ask for an empty screen, and is told where its screen and window are, so it can use tools of its own.
 - When an agent closes or crashes, its windows come back straight away.
-- After you press Stop or Deny, that agent needs one click from you before it can start again.
-- If the only window is the one you are using, alcove leaves it alone, tells you, and carries on when you switch to another app.
+- After you stop an agent or turn one away, it needs one click from you before it can start again, even if alcove was closed in between.
+- If the only window is the one you are using, alcove leaves it alone, tells you, and carries on when you switch to another app or have been away for five minutes.
 
 **Updates itself**
 
@@ -25,10 +25,10 @@ Agents start by themselves, alcove keeps itself up to date, and the name is now 
 - **Ask Me Before Agents Change Anything** and **Let Agents Take Pictures** are now in the menu, and apply to every agent.
 - Other programs can no longer load their code into alcove and borrow its permissions.
 - An agent cannot ask for alcove's own window, or drop the choices you made for a Space by finishing and starting again.
-- For an hour after you press Stop or Deny, agents alcove has not met also need a click from you.
-- Hidden and misleading characters are removed from what agents and windows show you, and Approve stays off until you have scrolled to the end.
-- Pause stops an agent halfway through a list of changes.
-- The app and the installer refuse any version that is not signed with alcove's certificate.
+- For an hour after you stop an agent or turn one away, agents alcove has not met also need a click from you.
+- Hidden and misleading characters are removed from what agents and windows show you, or marked when you are asked to approve them, and Approve stays off until you have scrolled to the end.
+- Pausing, stopping, disconnecting or taking control stops an agent halfway through a list of changes. **Pause all agents** also holds back agents that are still starting.
+- The app and the installer refuse any download that is not signed with alcove's certificate.
 - Agents reach alcove through a private folder in your home folder. Restart agents that were open before you installed this version.
 
 **Fixed**
@@ -39,6 +39,8 @@ Agents start by themselves, alcove keeps itself up to date, and the name is now 
 - A sandboxed program is told it is not allowed to reach alcove, instead of that alcove is not running.
 - Long lists show what is on screen, and no longer hide the rest of the window.
 - You can pause or take control while an agent waits for an answer.
+- Two agents that ask for the same app at the same moment no longer get the same window.
+- An install that fails or is interrupted puts the old copy back.
 - alcove checks that a window came back to its old size and place, and says so.
 
 ## 0.2.0

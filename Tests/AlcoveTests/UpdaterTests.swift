@@ -38,6 +38,19 @@ final class UpdaterTests: XCTestCase {
         XCTAssertFalse(Updater.matches(Data("hello!".utf8), sum + "  alcove.zip\n"))
         XCTAssertFalse(Updater.matches(Data("hello".utf8), ""))
     }
+    /// Every release is signed by the same certificate, so the signature alone would let an old one back in.
+    func testOnlyTheVersionThatWasAnnouncedGoesIn() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(
+            at: folder.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        let info: NSDictionary = ["CFBundleIdentifier": "test.app", "CFBundleShortVersionString": "0.3.0"]
+        try info.write(to: folder.appendingPathComponent("Contents/Info.plist"))
+        XCTAssertTrue(Updater.isVersion("0.3.0", folder, id: "test.app"))
+        XCTAssertFalse(Updater.isVersion("0.4.0", folder, id: "test.app"))
+        XCTAssertFalse(Updater.isVersion("0.3.0", folder, id: "another.app"))
+        XCTAssertFalse(Updater.isVersion("0.3.0", folder.appendingPathComponent("gone"), id: "test.app"))
+    }
     func testOnlyTheSameAppReplacesItself() throws {
         let apps = URL(fileURLWithPath: "/System/Applications")
         let one = apps.appendingPathComponent("Calculator.app")

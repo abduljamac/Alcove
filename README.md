@@ -83,11 +83,11 @@ For any other MCP client, add what this prints to its settings:
 | Pause the agent | **Ⅱ** in the notch, or **Pause all agents** in the menu |
 | Stop it and get the window back | **■** in the notch |
 | Keep watching while you work | ⌥P for picture in picture |
-| Switch between agents | ⌃1 to ⌃9 |
+| Switch between agents | ⌃1 to ⌃8 |
 | Approve each change yourself | Tick **Ask Me Before Agents Change Anything** in the menu |
 | Stop agents taking pictures | Untick **Let Agents Take Pictures** in the menu |
 
-After you stop an agent, it needs one click from you before it can start again. On a screen without a notch, a small tab appears at the top while an agent is working.
+After you stop an agent, it needs one click from you before it can start again, even if alcove was closed in between. On a screen without a notch, a small tab appears at the top while an agent is working.
 
 ## What the agent gets
 
@@ -129,16 +129,18 @@ An agent in alcove works as you, in your real apps. These are the things that ke
 | | |
 | --- | --- |
 | **You can see and stop everything** | The notch says when an agent starts. Stop ends it at once, and it needs a click from you to come back. |
-| **One window at a time** | Through alcove, an agent can only read and change the window it was lent, never alcove itself. alcove does not use your mouse or keyboard. |
-| **The window you are using is left alone** | If an agent asks for it, alcove waits until you switch to another app. |
-| **You see what you approve** | Hidden characters are removed from what an agent shows you, and Approve stays off until you have scrolled to the end. |
+| **Only the window it was lent** | Through alcove, an agent can only read and change that window, never alcove itself. It does see the names of your open apps and of that app's other windows, so it can ask for the right one. alcove does not use your mouse or keyboard. |
+| **The window you are using is left alone** | If an agent asks for it, alcove waits until you switch to another app, or have been away from your Mac for five minutes. |
+| **You see what you approve** | Hidden characters are removed or marked, and Approve stays off until you have scrolled to the end. |
 | **Nothing goes online** | alcove has no account, no tracking and no server. It only contacts GitHub, to look for updates. Agents reach it through a private file on your Mac that other users cannot open. |
-| **Updates have to be genuine** | The installer and the app both refuse any version that is not signed with alcove's own certificate. macOS stops other programs from loading code into it. |
+| **Updates have to be genuine** | The installer and the app both refuse any download that is not signed with alcove's own certificate. macOS stops other programs from loading code into it. |
 
 What alcove **cannot** protect you from:
 
 - **It is not a sandbox.** The window keeps your account and logins. Any program already running as you on this Mac can start a Space, so use agents you trust.
 - **A web page can try to trick an agent.** alcove tells agents to treat what is in a window as information, not instructions, but the agent decides what to believe. For anything that matters, turn on **Ask Me Before Agents Change Anything**.
+- **An agent's own tools are not alcove's.** Pause and approvals hold back what an agent does through alcove. If it has other tools for clicking and typing, those go their own way.
+- **A change that is already on its way cannot be called back.** Pause and Stop hold back everything after it.
 - **Programs in a terminal that share an `ALCOVE_CLIENT` name share their Spaces.** Give each its own name.
 - **Apple has not checked it.** Releases are signed, but not yet notarised by Apple.
 
@@ -146,6 +148,7 @@ What alcove **cannot** protect you from:
 
 - **Some apps can't be driven.** alcove uses the controls an app offers to Accessibility. A few offer none.
 - **It is experimental.** The extra screen depends on private macOS interfaces, which an update could break.
+- **An agent can open alcove.** That is how it starts by itself, so quitting alcove does not keep an agent out. **■** does.
 - **The live picture only runs while you look at it.** With no preview open, alcove records nothing for you.
 
 ## Build from source

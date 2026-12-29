@@ -60,6 +60,13 @@ import AppKit
         maximum.selectItem(at: 3)
         confirm.state = setup.confirm ? .on : .off
         snapshots.state = setup.snapshots ? .on : .off
+        // The menu decides for every agent, so a Space cannot be looser.
+        for (box, fixed, state) in [(confirm, spaces.askFirst, NSControl.StateValue.on), (snapshots, spaces.noPictures, .off)]
+        where fixed {
+            box.state = state
+            box.isEnabled = false
+            box.toolTip = "Set for every agent in alcove’s menu"
+        }
         finish.state = setup.autoStop ? .on : .off
         warning.textColor = .coral
         warning.font = font(12)
