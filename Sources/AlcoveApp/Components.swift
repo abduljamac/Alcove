@@ -47,6 +47,18 @@ func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular, mono: Bool = fals
     var onPress: () -> Void = {}
     var base: NSColor = .raised
     var ink: NSColor = .warm
+    /// The one the mouse is down on. Redrawing the page would take it away, and the click with it.
+    private(set) static weak var pressed: ActionButton?
+    /// What had to wait for that.
+    var released: (() -> Void)?
+    /// Returns once the mouse is up again and the click has been dealt with.
+    override func mouseDown(with event: NSEvent) {
+        Self.pressed = self
+        super.mouseDown(with: event)
+        Self.pressed = nil
+        released?()
+        released = nil
+    }
     override var isHighlighted: Bool {
         didSet {
             layer?.backgroundColor =
@@ -54,6 +66,12 @@ func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular, mono: Bool = fals
         }
     }
     @objc func trigger() { onPress() }
+    func show(_ symbol: String, _ color: NSColor, _ size: CGFloat = 12) {
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: size, weight: .medium))
+        imagePosition = .imageOnly
+        contentTintColor = color
+    }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
 }
 
@@ -148,6 +166,7 @@ class Pane: NSView {
         label.maximumNumberOfLines = lines
         label.lineBreakMode = lines == 1 ? .byTruncatingTail : .byWordWrapping
         label.cell?.wraps = lines > 1
+        label.cell?.truncatesLastVisibleLine = true
         if lines > 1 || label.intrinsicContentSize.width > width { label.toolTip = title }
         return put(label, x, y, width, ceil(size * 1.42) * CGFloat(lines))
     }

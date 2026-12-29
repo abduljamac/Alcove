@@ -2,18 +2,20 @@ import AlcoveKit
 import AppKit
 import Carbon.HIToolbox
 
-@MainActor final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSearchFieldDelegate {
-    let spaces = Spaces(memory: .standard)
+@MainActor final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    let spaces: Spaces
     let updater = Updater()
     private var started = Date()
     let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 1190, height: 775),
         styleMask: [.titled, .resizable, .closable, .miniaturizable, .fullSizeContentView],
         backing: .buffered, defer: false)
-    let search = NSSearchField()
-    var filter: Phase?
     var selected: Space?
     var inspected: Space?
+    /// The Space whose stop button has been clicked once, and when.
+    var arming: (space: Space, at: Date)?
+    /// The newest line of the activity list when it was last drawn.
+    var newest: Date?
     var island: IslandPanel?
     var pip: NSPanel?
     var pipSpace: Space?
@@ -37,11 +39,18 @@ import Carbon.HIToolbox
     var islandApprove: (() -> Void)?
     var showTab = !UserDefaults.standard.bool(forKey: "HideSpaceTab")
     var statusItem: NSStatusItem!
+    /// The part of the window that scrolls, and the Space it belongs to. Nil for the list.
     var grid: NSScrollView?
+    private var drawn: Space?
     private var hotKeys: [EventHotKeyRef] = []
     private var hotHandler: EventHandlerRef?
     private var resize: DispatchWorkItem?
     private var keyMonitor: Any?
+    /// Nil in tests, which must not leave anything behind.
+    init(memory: UserDefaults? = nil) {
+        spaces = Spaces(memory: memory)
+        super.init()
+    }
     var current: Space? {
         if let selected, spaces.active.contains(where: { $0 === selected }) { return selected }
         return spaces.active.first(where: { $0.pending != nil }) ?? spaces.active.first
@@ -59,10 +68,6 @@ import Carbon.HIToolbox
         window.delegate = self
         window.center()
         window.setFrameAutosaveName("Gallery")
-        search.placeholderString = "Search Spaces, apps, agents"
-        search.font = font(13)
-        search.controlSize = .large
-        search.delegate = self
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         spaces.changed = { [weak self] in self?.render() }
         updater.changed = { [weak self] in self?.refreshMenu() }
@@ -71,7 +76,7 @@ import Carbon.HIToolbox
             guard let self, spaces.active.isEmpty, !window.isVisible, !window.isMiniaturized, !expanded, permitted[0]
             else { return false }
             // What an agent left behind is only in memory, so give the user time to read it.
-            return spaces.all.allSatisfy { Date().timeIntervalSince($0.log.first?.0 ?? .distantPast) > 60 * 60 }
+            return spaces.listed.allSatisfy { Date().timeIntervalSince($0.log.first?.0 ?? .distantPast) > 60 * 60 }
         }
         spaces.listen()
         menus()
@@ -121,7 +126,7 @@ import Carbon.HIToolbox
             }
             guard source === window,
                 event.modifierFlags.intersection([.control, .command, .option]).isEmpty,
-                let s = selected ?? visibleSpaces.first
+                let s = keyed
             else { return event }
             switch event.keyCode {
             case 36: open(s)
@@ -146,7 +151,9 @@ import Carbon.HIToolbox
         started = Date()
     }
     /// Accessibility, then Screen Recording.
-    var permitted: [Bool] { [AXIsProcessTrusted(), CGPreflightScreenCaptureAccess()] }
+    var permitted: [Bool] { permissions() }
+    /// Tests replace this, because the answer depends on the Mac.
+    var permissions: () -> [Bool] = { [AXIsProcessTrusted(), CGPreflightScreenCaptureAccess()] }
     func windowDidBecomeKey(_ notification: Notification) {
         // The user may be back from System Settings.
         if notification.object as? NSWindow === window { renderWindow() }
@@ -194,7 +201,6 @@ import Carbon.HIToolbox
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: item)
     }
     func applicationDidChangeScreenParameters(_ notification: Notification) { renderIsland() }
-    func controlTextDidChange(_ obj: Notification) { renderWindow() }
     func showWindow() {
         // In the Dock and app switcher only while its window is open.
         NSApp.setActivationPolicy(.regular)
@@ -215,7 +221,13 @@ import Carbon.HIToolbox
         if request == nil { open() } else { showWindow() }
         SetupPanel(spaces, request: request, chosen: chosen).show(on: window)
     }
+    /// A Space that has left the list must not come back on a key press.
+    func letGo() {
+        if let s = inspected, !spaces.listed.contains(where: { $0 === s }) { inspected = nil }
+        if let s = selected, !spaces.listed.contains(where: { $0 === s }) { selected = nil }
+    }
     func render() {
+        letGo()
         refreshMenu()
         if window.isVisible && !window.isMiniaturized { renderWindow() }
         renderIsland()
@@ -224,6 +236,10 @@ import Carbon.HIToolbox
     func windowDidDeminiaturize(_ notification: Notification) { render() }
     func renderWindow() {
         guard window.isVisible, !window.isMiniaturized else { return }
+        if let button = ActionButton.pressed, button.window === window {
+            button.released = { [weak self] in self?.renderWindow() }
+            return
+        }
         let size = window.contentLayoutRect.size
         let h = window.contentView?.bounds.height ?? (size.height + 28)
         guard size.width > 0, h > 0 else { return }
@@ -234,10 +250,11 @@ import Carbon.HIToolbox
             root = Pane()
             window.contentView = root
         }
-        let offset = grid?.contentView.bounds.origin.y ?? 0
+        let offset = drawn === inspected ? grid?.contentView.bounds.origin.y ?? 0 : 0
         grid = nil
-        for view in root.subviews where view !== search || inspected != nil { view.removeFromSuperview() }
-        if let inspected { detail(root, inspected) } else { gallery(root, offset) }
+        drawn = inspected
+        for view in root.subviews { view.removeFromSuperview() }
+        if let inspected { detail(root, inspected, offset) } else { gallery(root, offset) }
     }
     func review(_ s: Space) {
         guard let pending = s.pending else {
@@ -335,12 +352,6 @@ import Carbon.HIToolbox
         let file = NSMenu(title: "alcove")
         file.addItem(MenuAction("New Space…", "n") { [weak self] in self?.newSpace() })
         file.addItem(MenuAction("All Spaces", "o") { [weak self] in self?.open() })
-        file.addItem(
-            MenuAction("Search Spaces", "k") { [weak self] in
-                guard let self else { return }
-                open()
-                window.makeFirstResponder(search)
-            })
         file.addItem(.separator())
         file.addItem(
             withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")

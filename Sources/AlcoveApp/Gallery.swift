@@ -2,154 +2,181 @@ import AlcoveKit
 import AppKit
 
 extension App {
-    var visibleSpaces: [Space] {
-        let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        return spaces.all.filter { s in
-            (filter == nil || s.phase == filter)
-                && (query.isEmpty
-                    || [s.title, s.agent, s.setup.target?.name ?? "", s.setup.task].contains {
-                        $0.localizedCaseInsensitiveContains(query)
-                    })
-        }
+    /// The Space that keys act on. One that has ended has no picture or panel to open.
+    var keyed: Space? {
+        guard let inspected else { return current }
+        return spaces.active.contains { $0 === inspected } ? inspected : nil
     }
+    /// What is running, then what has ended.
     func gallery(_ p: Pane, _ scrollY: CGFloat) {
-        let width = p.w
         p.mark(102, 21, 23)
         p.text("alcove", 127, 23, 72, 17, .warm, .semibold)
-        let searchWidth = min(340, max(158, width - 870))
-        p.put(search, 208, 16, searchWidth, 34)
-        let filters: [Phase?] =
-            width >= 1050 ? [nil, .working, .review, .waiting, .paused] : [nil, .working, .review]
-        var x = 222 + searchWidth
-        for phase in filters {
-            let count = phase == nil ? spaces.all.count : spaces.all.filter { $0.phase == phase }.count
-            let label = (phase == .waiting ? "Waiting" : phase?.rawValue ?? "All") + "  \(count)"
-            let size = ceil((label as NSString).size(withAttributes: [.font: font(12.5, .medium)]).width) + 21
-            p.button(label, x, 18, size, 30, phase == filter ? .raised : .panel, phase == filter ? .warm : .stone)
-            { [weak self] in
-                self?.filter = phase
-                self?.grid = nil
-                self?.renderWindow()
-            }
-            x += size + 3
+        p.button("＋  New Space", p.w - 148, 15, 124, 36, .warm, .night) { [weak self] in self?.newSpace() }
+        p.box(0, 65, p.w, 1, .edge, 0, nil)
+        var y: CGFloat = 66
+        if let issue = spaces.connectionIssue {
+            p.text("Agent tools unavailable   ·   " + issue, 24, y + 14, p.w - 48, 13, .coral)
+            y += 36
         }
-        p.button("＋  New Space", width - 148, 15, 124, 36, .warm, .night) { [weak self] in self?.newSpace() }
-        p.box(0, 65, width, 1, .edge, 0, nil)
-        var y: CGFloat = 76
-        if let s = spaces.active.first(where: { $0.pending != nil }) {
-            let strip = p.box(
-                24, y, width - 48, 46, .amber.withAlphaComponent(0.08), 10, .amber.withAlphaComponent(0.22))
-            strip.text("▲  \(s.title)   ·   \(s.requestText)", 13, 14, strip.w - 202, 13, .warm, .medium)
-            strip.button("Deny", strip.w - 173, 7, 70, 32, .clear, .stone) { [weak self] in
-                self?.spaces.decide(s, allow: false)
-            }
-            strip.button("Review", strip.w - 99, 7, 92, 32, .mint, .night) { [weak self] in self?.review(s) }
-            y += 56
-        } else if let issue = spaces.connectionIssue {
-            p.text("Agent tools unavailable   ·   " + issue, 24, y + 6, width - 48, 13, .coral)
-            y += 32
-        }
-        p.text("This Mac", 24, y + 7, 80, 14, .warm, .semibold)
-        p.text("\(spaces.active.count) active   /   Your apps & logins", 105, y + 9, 258, 12, .stone, mono: true)
-        p.chip("Experimental on macOS", 354, y + 4, 152, .amber)
-        p.chip("Window controls only", width - 170, y + 4, 146, .mint)
-        y += 50
-        let list = visibleSpaces
-        let area = p.h - y - 45
-        if list.isEmpty {
-            let empty = spaces.all.isEmpty
-            let top = y + max(0, (area - (empty ? 340 : 262)) / 2)
-            p.mark((width - 43) / 2, top, 58)
-            p.text(
-                empty ? "Room for your first task." : "No matching Spaces", 24, top + 82, width - 48, 28, .warm,
-                .semibold, center: true)
-            p.text(
-                empty
-                    ? "Give your agent a window on a virtual screen while you keep working."
-                    : "Try a different search or clear the filters.",
-                24, top + 130, width - 48, 15, .stone, center: true)
-            p.button(
-                empty ? "＋  New Space" : "Clear filters", (width - 148) / 2, top + 180, 148, 40, .warm, .night
-            ) { [weak self] in
-                if empty {
-                    self?.newSpace()
-                } else {
-                    self?.search.stringValue = ""
-                    self?.filter = nil
-                    self?.renderWindow()
-                }
-            }
-            if empty {
-                p.text(
-                    "Or ask your agent to use alcove. You can close this window: alcove stays in the "
-                        + (NSScreen.screens.contains { $0.safeAreaInsets.top > 0 } ? "notch." : "menu bar."),
-                    24, top + 236, width - 48, 12, .stone, center: true)
-                let needs = [("Accessibility", "to use your windows"), ("Screen Recording", "to show live previews")]
-                for (i, (name, why)) in needs.enumerated() {
-                    let y = top + 270 + CGFloat(i) * 34
-                    let allowed = permitted[i]
-                    p.text(allowed ? "✓" : "○", width / 2 - 200, y + 5, 20, 13, allowed ? .mint : .amber, .semibold)
-                    p.text(name + " " + why, width / 2 - 178, y + 5, 270, 13, allowed ? .stone : .warm)
-                    if !allowed {
-                        p.button("Allow", width / 2 + 120, y, 80, 28, .raised, .amber) { privacy(i == 1) }
-                    }
-                }
-            }
-        } else {
-            let n = width >= 1090 ? 3 : 2
-            let card = floor((width - 48 - 24 * CGFloat(n - 1)) / CGFloat(n))
-            let height = floor(card * 9 / 16)
-            let stride = height + 96
-            let scroll = p.put(NSScrollView(), 0, y, width, area)
-            scroll.drawsBackground = false
-            scroll.hasVerticalScroller = true
-            scroll.scrollerStyle = .overlay
-            let body = Pane()
-            body.frame = NSRect(
-                x: 0, y: 0, width: width, height: max(area, ceil(CGFloat(list.count + 1) / CGFloat(n)) * stride))
-            scroll.documentView = body
-            grid = scroll
-            for i in 0...list.count {
-                let x = 24 + CGFloat(i % n) * (card + 24)
-                let top = CGFloat(i / n) * stride + 2
-                guard i < list.count else {
-                    let box = body.box(x, top, card, height, .night)
-                    box.text("＋", 0, height / 2 - 35, card, 24, .warm, .medium, center: true)
-                    box.text("New Space", 0, height / 2 + 4, card, 14, .warm, .medium, center: true)
-                    box.text("Add a virtual monitor", 0, height / 2 + 30, card, 12, .stone, center: true)
-                    box.button("", 0, 0, card, height, .clear, .warm) { [weak self] in self?.newSpace() }
-                        .setAccessibilityLabel("New Space")
-                    continue
-                }
-                let s = list[i]
-                let frame = body.box(x, top, card, height, .surface, 12, selected === s ? .mint : .edge)
-                if s.preview.display != nil {
-                    frame.put(monitor(s, "gallery", active: false), 2, 2, card - 4, height - 4)
-                }
-                if s.pending != nil || s.preview.display == nil || s.phase == .paused {
-                    let overlay = frame.box(2, 2, card - 4, height - 4, .night.withAlphaComponent(0.76), 10, nil)
-                    overlay.text(
-                        s.phase.badge, 6, height / 2 - 31, card - 16, 16, s.phase.color, .semibold, center: true)
-                    overlay.text(s.requestText, 15, height / 2 - 2, card - 34, 12, .stone, center: true, lines: 2)
-                }
-                body.text(s.title, x, top + height + 11, card - 131, 16, .warm, .semibold)
-                body.chip(s.phase.badge, x + card - 126, top + height + 10, 126, s.phase.color)
-                body.text(s.agent, x, top + height + 43, card - 178, 12, .stone)
-                body.text(s.displayTitle, x + card - 175, top + height + 43, 175, 11, .stone, mono: true)
-                let pick = body.button("", x, top, card, height + 62, .clear, .warm) { [weak self] in self?.open(s)
-                }
-                pick.setAccessibilityLabel("Open \(s.title), \(s.phase.rawValue)")
-            }
-            scroll.contentView.scroll(to: NSPoint(x: 0, y: min(scrollY, max(0, body.h - area))))
-            scroll.reflectScrolledClipView(scroll.contentView)
-        }
-        p.box(0, p.h - 40, width, 1, .edge, 0, nil)
+        let scroll = p.put(NSScrollView(), 0, y, p.w, p.h - y)
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
+        let body = Pane()
+        body.frame = NSRect(x: 0, y: 0, width: p.w, height: scroll.frame.height)
+        let active = spaces.active
+        let live = active.filter(needsUser) + active.filter { !needsUser($0) }
+        let ended = spaces.listed.filter { s in !active.contains { $0 === s } }
+        let below = ended.isEmpty ? 0 : 60 + CGFloat(ended.count) * 40
+        var end = live.isEmpty ? empty(body, below) : tiles(body, live)
+        if !ended.isEmpty { end = history(body, ended, end) }
+        body.frame.size.height = max(scroll.frame.height, end)
+        scroll.documentView = body
+        grid = scroll
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: min(scrollY, max(0, body.h - scroll.frame.height))))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+    private func needsUser(_ s: Space) -> Bool { s.pending != nil || s.phase == .unavailable }
+
+    private func empty(_ p: Pane, _ below: CGFloat) -> CGFloat {
+        let missing = CGFloat(permitted.filter { !$0 }.count)
+        let height = 74 + (missing > 0 ? 24 + missing * 52 : 0)
+        let y = max(56, (p.h - below - height) / 2)
+        p.text("Ready when your agent is", 24, y, p.w - 48, 26, .warm, .semibold, center: true)
+        let home = NSScreen.screens.contains { $0.safeAreaInsets.top > 0 } ? "notch." : "menu bar."
         p.text(
-            "Local previews  ·  2 fps gallery  /  hidden previews off", 24, p.h - 27, 460, 11, .stone, mono: true)
-        p.text("⌘K  Search     ⌥Space  Inspect     ⌥P  PiP", width - 348, p.h - 27, 330, 11, .stone, mono: true)
+            "Ask your agent to use alcove. You can close this window: alcove stays in the " + home, 24, y + 48,
+            p.w - 48, 14, .stone, center: true)
+        permissions(p, (p.w - 560) / 2, y + 98, 560)
+        return max(y + height + 40, p.h - below)
+    }
+    /// Only what is missing. Returns how much room it took.
+    @discardableResult private func permissions(_ p: Pane, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat) -> CGFloat {
+        let words = [
+            "Accessibility is off, so alcove cannot use your windows.",
+            "Screen Recording is off, so there are no live pictures.",
+        ]
+        var top = y
+        for (i, allowed) in permitted.enumerated() where !allowed {
+            let strip = p.box(
+                x, top, width, 44, .amber.withAlphaComponent(0.08), 10, .amber.withAlphaComponent(0.22))
+            strip.text(words[i], 14, 13, width - 120, 13, .warm)
+            strip.button("Allow", width - 88, 7, 80, 30, .raised, .amber) { privacy(i == 1) }
+            top += 52
+        }
+        return top - y
     }
 
-    func detail(_ p: Pane, _ s: Space) {
+    private func tiles(_ p: Pane, _ live: [Space]) -> CGFloat {
+        let strips = permissions(p, 24, 20, p.w - 48)
+        let y = strips > 0 ? strips + 32 : 20
+        // Never wider than half the window, so that what has ended stays in sight.
+        let n = live.count > 2 && p.w >= 1090 ? 3 : 2
+        let width = floor((p.w - 48 - 24 * CGFloat(n - 1)) / CGFloat(n))
+        let height = floor(width * 9 / 16)
+        for (i, s) in live.enumerated() {
+            let place = CGPoint(x: 24 + CGFloat(i % n) * (width + 24), y: y + CGFloat(i / n) * (height + 78))
+            tile(p, s, CGRect(origin: place, size: CGSize(width: width, height: height)))
+        }
+        return y + CGFloat((live.count + n - 1) / n) * (height + 78)
+    }
+    private func tile(_ p: Pane, _ s: Space, _ at: CGRect) {
+        let (x, y, width, height) = (at.minX, at.minY, at.width, at.height)
+        let frame = p.box(x, y, width, height, .surface, 12, needsUser(s) ? s.phase.color : .edge)
+        if s.preview.display != nil {
+            frame.put(monitor(s, "gallery", active: false), 2, 2, width - 4, height - 4)
+        }
+        // While the agent works, the picture says enough. Anything else goes over it, and is said only there.
+        let quiet = s.pending == nil && s.preview.display != nil && [.working, .completed].contains(s.phase)
+        var action: CGFloat = 0
+        if !quiet {
+            frame.box(2, 2, width - 4, height - 4, .night.withAlphaComponent(0.92), 10, nil)
+            let asks = s.pending != nil
+            let words = [s.trouble, s.requestText].first { !$0.isEmpty } ?? s.headline
+            let label = p.text(words, x + 20, y, width - 40, 14, asks ? .warm : .stone, lines: 3)
+            let room = NSRect(x: 0, y: 0, width: width - 40, height: .greatestFiniteMagnitude)
+            let tall = min(label.frame.height, ceil(label.cell?.cellSize(forBounds: room).height ?? 0))
+            var top = y + floor((height - tall - (asks ? 46 : 30)) / 2)
+            if !asks {
+                p.text(s.phase.badge, x + 20, top, width - 80, 16, s.phase.color, .semibold)
+                top += 30
+            }
+            p.put(label, x + 20, top, width - 40, tall)
+            action = top + tall + 14
+        }
+        p.text(s.title, x, y + height + 11, width, 16, .warm, .semibold)
+        let doing = quiet ? "  ·  " + flat(s.outcome) : ""
+        p.text((s.phase == .completed ? "✓  " : "") + s.agent + doing, x, y + height + 36, width, 12, .stone)
+        p.button("", x, y, width, height + 56, .clear, .warm) { [weak self] in self?.open(s) }
+            .setAccessibilityLabel("Open \(s.title), \(s.phase.rawValue)")
+        if s.pending != nil {
+            // Saying no is in there too, next to the whole request.
+            let title = s.phase == .waiting ? "Reply" : "Review"
+            p.button(title, x + 20, action, 84, 32, .mint, .night) { [weak self] in self?.review(s) }
+                .setAccessibilityLabel("\(title), \(s.title)")
+        }
+        let sure = arming?.space === s
+        let stop = p.button(
+            sure ? "Stop?" : "", x + width - (sure ? 72 : 38), y + 10, sure ? 62 : 28, 28,
+            sure ? .coral : .night.withAlphaComponent(0.82), sure ? .night : .warm
+        ) { [weak self] in self?.stopFromList(s) }
+        if !sure { stop.show("stop.fill", .warm) }
+        stop.setAccessibilityLabel(sure ? "Stop \(s.title) now" : "Stop \(s.title)")
+        stop.toolTip = "Stop and give the window back"
+    }
+    /// Stopping also holds the agent back, and the button sits on something else to click. So it takes two.
+    func stopFromList(_ s: Space) {
+        // That one asks for itself.
+        guard s.phase != .unavailable else { return stop(s) }
+        if let first = arming, first.space === s {
+            // The other half of a double click is not an answer.
+            guard Date().timeIntervalSince(first.at) > NSEvent.doubleClickInterval else { return }
+            arming = nil
+            return stop(s)
+        }
+        let now = Date()
+        arming = (s, now)
+        renderWindow()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, arming?.at == now else { return }
+            arming = nil
+            renderWindow()
+        }
+    }
+
+    private func history(_ p: Pane, _ ended: [Space], _ y: CGFloat) -> CGFloat {
+        p.text("Ended", 24, y + 6, 200, 12, .stone)
+        if ended.count > 1 {
+            p.button("Clear all", p.w - 98, y, 80, 28, .clear, .stone) { [weak self] in self?.spaces.clear(ended) }
+        }
+        for (i, s) in ended.enumerated() {
+            let top = y + 34 + CGFloat(i) * 40
+            p.box(24, top, p.w - 48, 1, .raised, 0, nil)
+            p.text(String(s.phase.badge.prefix(1)), 24, top + 11, 18, 13, s.phase.color, .semibold)
+            p.text(s.title, 48, top + 11, 190, 13, .warm, .semibold)
+            p.text(flat(s.outcome), 254, top + 11, p.w - 400, 13, .stone)
+            if let when = s.log.first?.0 {
+                let today = Calendar.current.isDateInToday(when)
+                p.text(
+                    today
+                        ? when.formatted(date: .omitted, time: .shortened)
+                        : when.formatted(.dateTime.day().month()), p.w - 134, top + 12, 74, 12, .stone
+                ).alignment = .right
+            }
+            p.button("", 24, top + 1, p.w - 84, 39, .clear, .warm) { [weak self] in self?.open(s) }
+                .setAccessibilityLabel("Open \(s.title), \(s.phase.rawValue)")
+            let remove = p.button("", p.w - 52, top + 6, 28, 28, .clear, .stone) { [weak self] in
+                self?.spaces.clear([s])
+            }
+            remove.show("xmark", .stone, 11)
+            remove.setAccessibilityLabel("Remove \(s.title) from the list")
+            remove.toolTip = "Remove from the list"
+        }
+        return y + 60 + CGFloat(ended.count) * 40
+    }
+    private func flat(_ words: String) -> String { words.split(whereSeparator: \.isNewline).joined(separator: "  ") }
+
+    func detail(_ p: Pane, _ s: Space, _ scrollY: CGFloat = 0) {
         let width = p.w
         p.button("‹   All Spaces", 90, 16, 107, 34, .panel, .stone) { [weak self] in self?.open() }
         p.text(s.title, 212, 21, width - 745, 18, .warm, .semibold)
@@ -168,10 +195,13 @@ extension App {
                 .coral.withAlphaComponent(0.12), .coral
             ) { [weak self] in self?.stop(s) }
         }
-        p.button("◉", width - 68, 16, 44) { [weak self] in
-            self?.selected = s
-            self?.toggleIsland()
-        }.toolTip = "Inspect Space"
+        // The notch only shows what is running.
+        if spaces.active.contains(where: { $0 === s }) {
+            p.button("◉", width - 68, 16, 44) { [weak self] in
+                self?.selected = s
+                self?.toggleIsland()
+            }.toolTip = "Inspect Space"
+        }
         p.box(0, 65, width, 1, .edge, 0, nil)
         let side: CGFloat = min(350, width * 0.30)
         let left = width - side - 66
@@ -199,13 +229,19 @@ extension App {
         p.text(s.displayTitle, left - 160, y, 186, 11, .stone, mono: true)
         let action = p.box(24, y + 36, left, p.h - y - 60)
         action.text(
-            s.pending != nil
-                ? s.phase.rawValue : s.helping ? "You control this Space" : "Your desktop stays yours", 16, 14,
+            s.helping
+                ? "You control this Space"
+                : s.pending == nil && s.phase == .working ? "Your desktop stays yours" : s.phase.rawValue, 16, 14,
             left - 32, 16, .warm, .semibold)
-        action.text(s.requestText, 16, 42, left - 32, 13, .stone, lines: 2)
+        action.text(s.requestText, 16, 42, left - 32, 13, .stone, lines: action.h < 130 ? 1 : 2)
         if s.pending != nil {
-            action.button("Review", 16, action.h - 48, 100, 33, .mint, .night) { [weak self] in self?.review(s) }
-            action.button("Deny", 124, action.h - 48, 78) { [weak self] in self?.spaces.decide(s, allow: false) }
+            let question = s.phase == .waiting
+            action.button(question ? "Reply" : "Review", 16, action.h - 48, 100, 33, .mint, .night) { [weak self] in
+                self?.review(s)
+            }
+            action.button(question ? "Skip" : "Deny", 124, action.h - 48, 78) { [weak self] in
+                self?.spaces.decide(s, allow: false)
+            }
         } else if s.setup.target != nil && s.phase == .working {
             action.button("Take control", 16, action.h - 48, 125, 33, .warm, .night) { [weak self] in
                 self?.spaces.takeControl(s)
@@ -217,8 +253,7 @@ extension App {
             }
         } else if s.phase.terminal && s.display == nil {
             action.button("Remove from list", 16, action.h - 48, 142) { [weak self] in
-                self?.inspected = nil
-                self?.spaces.remove(s)
+                self?.spaces.clear([s])
             }
         } else if s.phase == .paused {
             action.button("Resume", 16, action.h - 48, 110, 33, .mint, .night) { [weak self] in
@@ -246,6 +281,13 @@ extension App {
             lines.text(event.0.formatted(date: .omitted, time: .shortened), 13, t, 65, 11, .stone, mono: true)
             lines.text(event.1, 81, t, side - 97, 12, .warm, lines: 2)
         }
+        // New lines come in at the top, so what the user is reading moves down by as many.
+        let added = scrollY > 0 ? s.log.firstIndex { $0.0 == newest } ?? 0 : 0
+        newest = s.log.first?.0
+        grid = scroll
+        let at = min(scrollY + CGFloat(added) * 42, max(0, lines.h - scroll.frame.height))
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: at))
+        scroll.reflectScrolledClipView(scroll.contentView)
         let settings = p.box(x, p.h - 178, side, 154)
         settings.text("DISPLAY & LIFETIME", 15, 15, side - 30, 11, .stone, mono: true)
         let rows = [

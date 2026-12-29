@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.1
+
+The alcove window is simpler. It shows what is running, then what has ended.
+
+- What has ended takes one line, with what came of it. **×** removes it, and **Clear all** removes everything that has ended.
+- Stop a Space from its picture. The first click asks **Stop?**, the second gives the window back.
+- A Space that needs you comes first, and you reply or review on its picture.
+- A Space you stop before any agent has worked in it is no longer listed.
+- Search, filters, the row of labels and the bar at the bottom are gone. Each state is said once.
+- Missing permissions are always shown, not only when the list is empty.
+
+**Fixed**
+
+- A click is no longer lost when the window redraws while the button is down.
+- Pressing Return no longer reopens a Space you removed.
+- Closing the screen of finished work no longer replaces its result with “Space stopped”.
+- The activity list stays where you scrolled to while the agent works.
+- The page of a Space that has ended no longer has a button that opens a different one, or says your desktop is being kept free.
+
 ## 0.3.0
 
 Agents start by themselves, alcove keeps itself up to date, and the name is now all lowercase.

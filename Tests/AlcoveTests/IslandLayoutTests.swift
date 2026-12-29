@@ -108,7 +108,7 @@ final class IslandLayoutTests: XCTestCase {
     }
 }
 
-/// Everything in the notch must fit: nothing overlapping, cut off, too near the edge or under the camera.
+/// Everything in the notch and the window must fit: nothing overlapping, cut off, too near the edge or under the camera.
 final class SpacingTests: XCTestCase {
     private let long = String(repeating: "Ship the order to the warehouse, then email everyone involved. ", count: 12)
     private var screens: [(String, IslandLayout)] {
@@ -131,13 +131,13 @@ final class SpacingTests: XCTestCase {
     }
 
     @MainActor private func check(
-        _ p: Pane, _ layout: IslandLayout, _ name: String, open: Bool = true, inner: Bool = false
+        _ p: Pane, _ layout: IslandLayout, _ name: String, open: Bool = true, inner: Bool = false, stacked: Bool = false
     ) {
         let camera = inner ? nil : layout.camera.map {
             CGRect(x: (p.w - $0.width) / 2, y: 0, width: $0.width, height: layout.bar)
         }
         // What the eye sees, not the empty part of a label's frame.
-        var seen: [(String, CGRect)] = []
+        var seen: [(label: String, frame: CGRect, back: Bool)] = []
         for view in p.subviews {
             var frame = view.frame
             var label = "\(type(of: view))"
@@ -153,9 +153,9 @@ final class SpacingTests: XCTestCase {
             if let list = view as? NSScrollView, let page = list.documentView as? Pane {
                 XCTAssertTrue(
                     page.frame.height <= list.frame.height + 0.5 || list.hasVerticalScroller, "\(name): hidden text")
-                check(page, layout, name + " list", open: false, inner: true)
+                check(page, layout, name + " list", open: false, inner: true, stacked: stacked)
             } else if let pane = view as? Pane {
-                check(pane, layout, name + " box", open: false, inner: true)
+                check(pane, layout, name + " box", open: false, inner: true, stacked: stacked)
             }
             if let text = view as? NSTextField, text.maximumNumberOfLines != 1, !text.isEditable, let cell = text.cell {
                 // Measured without the line limit, or clipped text would look like it fits.
@@ -178,7 +178,7 @@ final class SpacingTests: XCTestCase {
                     XCTAssertGreaterThanOrEqual(frame.width, min(needed, 56), "\(name): “\(label)” is unreadable")
                 }
             }
-            seen.append((label, frame))
+            seen.append((label, frame, view is Pane || view is MonitorView))
             XCTAssertGreaterThan(frame.width, 10, "\(name): “\(label)” has no width")
             let room = open ? p.bounds.insetBy(dx: 15, dy: 0).divided(atDistance: 18, from: .maxYEdge).remainder : p.bounds
             XCTAssertTrue(room.insetBy(dx: -0.5, dy: -0.5).contains(frame), "\(name): “\(label)” \(frame) leaves \(room)")
@@ -188,10 +188,12 @@ final class SpacingTests: XCTestCase {
         }
         for (i, a) in seen.enumerated() {
             for b in seen[(i + 1)...] {
-                let shared = a.1.intersection(b.1)
+                // In the window, words and buttons lie on top of a picture. All of them has to be on it.
+                if stacked, a.back && a.frame.contains(b.frame) || b.back && b.frame.contains(a.frame) { continue }
+                let shared = a.frame.intersection(b.frame)
                 XCTAssertTrue(
                     shared.isNull || shared.width <= 1 || shared.height <= 1,
-                    "\(name): “\(a.0)” \(a.1) overlaps “\(b.0)” \(b.1)")
+                    "\(name): “\(a.label)” \(a.frame) overlaps “\(b.label)” \(b.frame)")
             }
         }
     }
@@ -260,6 +262,61 @@ final class SpacingTests: XCTestCase {
             p.frame.size = layout.body(.closed).size
             app.emptyTab(p, layout)
             check(p, layout, "\(screen), empty", open: false)
+        }
+    }
+
+    @MainActor func testTheWindowHasRoomForEveryState() throws {
+        _ = NSApplication.shared
+        let display = try XCTUnwrap(class_createInstance(AlcoveDisplay.self, 0) as? AlcoveDisplay)
+        let layout = screens[0].1
+        let states: [(Space.Pending?, Phase, Bool)] = [
+            (nil, .working, true), (.question(long), .waiting, true), (nil, .starting, false),
+            (.question("Which one?"), .waiting, true), (.start, .review, false), (nil, .paused, true),
+            (nil, .unavailable, true), (nil, .completed, true),
+        ]
+        for (width, height) in [(900, 620), (1050, 620), (1090, 700), (1190, 775), (1440, 900)] as [(CGFloat, CGFloat)] {
+            for (live, ended) in [(0, 0), (0, 1), (0, 12), (1, 0), (1, 4), (2, 2), (3, 1), (8, 17)] {
+                for allowed in [[true, true], [false, false]] {
+                    for words in ["", "Ready", long] {
+                        let app = App()
+                        app.permissions = { allowed }
+                        app.spaces.connectionIssue = allowed[0] ? nil : long
+                        for i in 0..<ended {
+                            let s = Space(Setup(name: "Old \(i) " + words.prefix(80)))
+                            s.transition([.stopped, .failed, .completed][i % 3], words)
+                            app.spaces.insert(s)
+                        }
+                        for (i, state) in states.prefix(live).enumerated() {
+                            let s = Space(Setup(name: "New \(i) " + words.prefix(80), task: words), owner: "me", label: "Claude Code " + words.prefix(60))
+                            s.pending = state.0
+                            if state.1 != .starting && state.1 != .review { s.display = display }
+                            if state.2 { s.preview.display = 1 }
+                            s.transition(state.1, words)
+                            app.spaces.insert(s)
+                            if i == 0 { app.arming = (s, Date()) }
+                        }
+                        XCTAssertEqual(app.spaces.active.count, live)
+                        let name = "\(width), \(live) live, \(ended) ended, \(allowed[0]), “\(words.prefix(5))”"
+                        let p = Pane()
+                        p.frame.size = CGSize(width: width, height: height)
+                        app.gallery(p, 0)
+                        check(p, layout, name, open: false, inner: true, stacked: true)
+                        let page = try XCTUnwrap(app.grid)
+                        for s in live == 8 && allowed[0] ? app.spaces.all : [] {
+                            let p = Pane()
+                            p.frame.size = CGSize(width: width, height: height)
+                            app.detail(p, s)
+                            check(p, layout, "\(name), page of \(s.phase.rawValue)", open: false, inner: true, stacked: true)
+                        }
+                        if live == 1 && ended == 4 && allowed[0] {
+                            let row = try XCTUnwrap(page.documentView?.subviews.first {
+                                $0.accessibilityLabel() == "Remove \(app.spaces.all[1].title) from the list"
+                            })
+                            XCTAssertLessThan(row.frame.maxY, page.frame.height, "\(name): what has ended is out of sight")
+                        }
+                    }
+                }
+            }
         }
     }
 

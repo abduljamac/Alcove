@@ -70,6 +70,8 @@ struct Setup {
     var returned = ""
     var log: [(Date, String)] = []
     var outcome = ""
+    /// The user has cleared it from the list.
+    var cleared = false
     var agent: String {
         guard access.owner != nil else { return "No agent" }
         return label.flatMap { $0.isEmpty ? nil : $0 } ?? "Agent"
@@ -187,7 +189,11 @@ struct Waiter {
 }
 
 @MainActor final class Spaces {
+    /// Everything alcove remembers, newest first. An agent's next Space follows what the user chose in its last,
+    /// so clearing the list must not empty this.
     private(set) var all = [Space]()
+    /// What the user sees.
+    var listed: [Space] { all.filter { !$0.cleared } }
     var changed: () -> Void = {}
     private var progressPending = false
     func recordProgress() {
@@ -309,9 +315,8 @@ struct Waiter {
         let taken = Set(active.map { $0.title.lowercased() })
         return ([base] + (2...9).map { "\(base) \($0)" }).first { !taken.contains($0.lowercased()) } ?? base
     }
-    func remove(_ s: Space) {
-        guard s.display == nil, s.phase.terminal else { return }
-        all.removeAll { $0 === s }
+    func clear(_ list: [Space]) {
+        for s in list where s.display == nil && s.phase.terminal { s.cleared = true }
         changed()
     }
     func insert(_ s: Space) {
@@ -549,7 +554,8 @@ struct Waiter {
             update()
             return
         }
-        s.transition(end, reason)
+        // Closing the screen of finished work is no news.
+        if s.phase != end || s.outcome != reason { s.transition(end, reason) }
         update()
     }
     private func applyRules() {
@@ -585,8 +591,12 @@ struct Waiter {
     }
     /// The user pressed Stop. That is a no to an agent that was still at work, not only to this Space.
     func stopByUser(_ s: Space, force: Bool = false) {
-        if let agent = s.access.owner, !s.phase.terminal, s.phase != .unavailable { refuse(agent) }
+        // Its screen was kept after the work was done. What came of it still counts.
+        if s.phase.terminal { return stop(s, s.outcome, end: s.phase, force: force) }
+        if let agent = s.access.owner, s.phase != .unavailable { refuse(agent) }
         stop(s, force: force)
+        // No agent ever worked there, so there is nothing to read.
+        if s.fresh, s.phase == .stopped { clear([s]) }
     }
     /// Starts only once the user has let the agent back in.
     func askAgain(_ s: Space, new: Bool) {

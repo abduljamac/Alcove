@@ -85,8 +85,8 @@ extension App {
 
     /// Drop down once when something needs the user or finishes. Progress never interrupts.
     private func updatePeek() {
-        if let peek, peek.access.revision != announced[peek.id] { self.peek = nil }
-        for s in spaces.all where announced[s.id] != s.access.revision {
+        if let peek, peek.cleared || peek.access.revision != announced[peek.id] { self.peek = nil }
+        for s in spaces.listed where announced[s.id] != s.access.revision {
             let news =
                 [.review, .waiting].contains(s.phase)
                 ? s.pending != nil
@@ -362,10 +362,7 @@ extension App {
         _ p: Pane, _ symbol: String, _ label: String, _ x: CGFloat, _ y: CGFloat, _ action: @escaping () -> Void
     ) {
         let b = p.button("", x, y, 26, 24, .clear, .stone, action)
-        b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))
-        b.imagePosition = .imageOnly
-        b.contentTintColor = .stone
+        b.show(symbol, .stone)
         b.setAccessibilityLabel(label)
         b.toolTip = label
     }

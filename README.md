@@ -81,7 +81,8 @@ For any other MCP client, add what this prints to its settings:
 | Keep it open and use the keyboard | Click it, or press ⌥Space |
 | Do a bit yourself, then hand it back | **Take control** |
 | Pause the agent | **Ⅱ** in the notch, or **Pause all agents** in the menu |
-| Stop it and get the window back | **■** in the notch |
+| Stop it and get the window back | **■** in the notch, or on its picture in the alcove window |
+| Clear away what has ended | **×** beside it in the alcove window, or **Clear all** |
 | Keep watching while you work | ⌥P for picture in picture |
 | Switch between agents | ⌃1 to ⌃8 |
 | Approve each change yourself | Tick **Ask Me Before Agents Change Anything** in the menu |
