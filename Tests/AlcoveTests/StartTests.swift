@@ -712,10 +712,10 @@ final class WindowTests: XCTestCase {
         let store = Spaces()
         store.insert(s)
         let (ref, name) = try control("Name", fixture.target.inspect(1, round: 1).1)
-        // Holds the queue, so that the pause lands before the interrupt is over.
+        // Holds the queue, so that the pause lands before the interrupt is over. Not from a task, which could be
+        // the last to let go of the fixture, and that has to happen on the main thread.
         let held = DispatchSemaphore(value: 0)
-        Task.detached { try? await fixture.target.run { held.wait() } }
-        RunLoop.main.run(until: Date() + 0.1)
+        fixture.target.queue.async { held.wait() }
         store.pause(s)
         let done = try fixture.target.perform([Action(ref: ref, control: name, text: "late")], display: 1, while: { true })
         held.signal()
