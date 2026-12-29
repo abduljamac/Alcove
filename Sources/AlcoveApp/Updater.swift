@@ -18,7 +18,10 @@ struct Release: Equatable {
         guard let page = try? JSONDecoder().decode(Page.self, from: json) else {
             throw Problem("GitHub's answer could not be read. Try again later.")
         }
-        func link(_ name: String) -> URL? { page.assets.first { $0.name == name }?.browser_download_url }
+        func link(_ name: String) -> URL? {
+            page.assets.first { $0.name == name }.map(\.browser_download_url)
+                .flatMap { $0.scheme == "https" && $0.host == "github.com" ? $0 : nil }
+        }
         version = page.tag_name.hasPrefix("v") ? String(page.tag_name.dropFirst()) : page.tag_name
         guard Self.isNewer(version, than: current), let zip = link("alcove.zip"),
             let checksum = link("alcove.zip.sha256")
@@ -162,6 +165,9 @@ struct Release: Equatable {
             let (sum, second) = try await URLSession.shared.data(from: release.checksum)
             try expect(first)
             try expect(second)
+            guard try zip.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? .max < 100_000_000 else {
+                throw Problem("The download is far too large to be alcove.")
+            }
             guard matches(try Data(contentsOf: zip), String(decoding: sum, as: UTF8.self)) else {
                 throw Problem("The download was damaged.")
             }

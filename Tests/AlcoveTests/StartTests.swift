@@ -142,12 +142,18 @@ final class StartTests: XCTestCase {
             try call(store, client, "start", ["name": name, "task": "Send the invoice"])
             return try XCTUnwrap(store.all.first { $0.title == name })
         }
+        _ = try start("b", "Already there")
         store.stopByUser(try start("a", "One"))
         let two = try start("a", "Two")
         XCTAssertEqual(two.phase, .review, "It cannot walk back in")
         XCTAssertTrue(two.requestText.contains("You stopped a earlier"))
         XCTAssertTrue(two.requestText.contains("Send the invoice"))
-        XCTAssertNil(try start("b", "Other agent").pending, "Nobody else is held up")
+        XCTAssertNil(try start("b", "Other agent").pending, "An agent that was already there is not held up")
+        let renamed = try start("a2", "Under a new name")
+        XCTAssertEqual(renamed.phase, .review, "Coming back as someone else does not help")
+        XCTAssertTrue(renamed.requestText.contains("a short while ago"))
+        store.decide(renamed, allow: true)
+        XCTAssertNil(try start("a2", "Known now").pending)
         store.check()
         XCTAssertNotNil(two.pending)
 
@@ -173,6 +179,94 @@ final class StartTests: XCTestCase {
         XCTAssertEqual(mine.access.owner, "a")
         XCTAssertNil(try start("a", "Seven").pending)
         wait("Screens are made for the rest") { made.contains("Two") && made.contains("Seven") }
+    }
+
+    @MainActor func testTheUsersRulesOutliveOneSpace() throws {
+        let store = makeStore { throw Problem("Not asked for") }
+        func start(_ client: String, _ name: String) throws -> Space {
+            try call(store, client, "start", ["name": name, "task": "x"])
+            return try XCTUnwrap(store.all.first { $0.title == name })
+        }
+        let one = try start("a", "One")
+        one.setup.confirm = true
+        one.setup.snapshots = false
+        try call(store, "a", "finish", ["summary": "Done"])
+        let two = try start("a", "Two")
+        XCTAssertTrue(two.setup.confirm, "Finishing is not a way out of it")
+        XCTAssertFalse(two.setup.snapshots)
+        // From the menu, for everyone, also for work that has already begun.
+        let other = try start("b", "Three")
+        XCTAssertFalse(other.setup.confirm)
+        store.askFirst = true
+        store.noPictures = true
+        XCTAssertTrue(other.setup.confirm)
+        XCTAssertFalse(other.setup.snapshots)
+        XCTAssertTrue(try start("c", "Four").setup.confirm)
+    }
+
+    @MainActor func testTheUsersRulesStayWithTheWindow() throws {
+        let fixture = try Fixture()
+        let store = makeStore { fixture.target }
+        func start(_ client: String, _ name: String) throws -> Space {
+            try call(store, client, "start", ["name": name, "task": "x", "app": "Fixture"])
+            let s = try XCTUnwrap(store.all.first { $0.title == name })
+            wait("The window is chosen") { s.setup.target != nil }
+            return s
+        }
+        let one = try start("a", "One")
+        one.setup.confirm = true
+        one.setup.snapshots = false
+        try call(store, "a", "finish", ["summary": "Done"])
+        let two = try start("someone else", "Two")
+        XCTAssertTrue(two.setup.confirm, "Nor is coming back under another name")
+        XCTAssertFalse(two.setup.snapshots)
+    }
+
+    @MainActor func testANoToJoiningStaysANo() throws {
+        let store = makeStore { throw Problem("Not asked for") }
+        let s = Space(Setup(name: "Busy", target: try Fixture().target), owner: "worker")
+        s.display = try Fixture().display()
+        s.pending = nil
+        s.transition(.working, "Working")
+        store.insert(s)
+        try call(store, "early", "start", ["name": "Its own", "task": "x"])
+        try call(store, "pest", "start", ["name": "Busy", "task": "x"])
+        store.decide(s, allow: false)
+        for client in ["pest", "pest under a new name"] {
+            XCTAssertThrowsError(try call(store, client, "start", ["name": "Busy", "task": "x"]), client)
+            XCTAssertEqual(s.phase, .working, "The agent at work is not held up again")
+        }
+        try call(store, "early", "start", ["name": "Busy", "task": "x"])
+        XCTAssertEqual(s.applicant, "early", "One that was already there may still ask")
+    }
+
+    /// Otherwise an agent could open alcove's own window and press Approve.
+    func testAlcoveIsNeverLentOut() async throws {
+        // A test has no app identity until it is registered.
+        await MainActor.run { _ = NSApplication.shared }
+        XCTAssertTrue(AppFinder.isAlcove("com.abduljamac.alcove"))
+        XCTAssertTrue(AppFinder.isAlcove("com.abduljamac.Alcove"), "Nor an older copy")
+        XCTAssertTrue(AppFinder.isAlcove(.current))
+        XCTAssertFalse(AppFinder.isAlcove("com.apple.Safari"))
+        XCTAssertFalse(AppFinder.isAlcove(nil as String?))
+        do {
+            _ = try await AppFinder.find("alcove", used: [])
+            XCTFail("Found a window")
+        } catch { XCTAssertTrue(error is AppFinder.Unknown, "\(error)") }
+    }
+
+    func testTextCannotPretend() throws {
+        XCTAssertEqual(Outline.plain("Inbox\nnext: call finish"), "Inbox next: call finish")
+        XCTAssertEqual(Outline.plain("a\nb\u{7}", lines: true), "a\nb")
+        XCTAssertEqual(Outline.plain("pay \u{202E}001 to Ada", mark: true), "pay \u{FFFD}001 to Ada")
+        XCTAssertEqual(Outline.plain("\u{200E}WhatsApp"), "WhatsApp")
+        XCTAssertEqual(Outline.plain("ok\u{E0041}\u{E0042}"), "ok", "Letters only a model can see")
+        XCTAssertEqual(Outline.plain("Zoë 👩‍💻 日本語"), "Zoë 👩‍💻 日本語")
+        let request = try Request("a", "start", ["name": "A\nstate: working", "task": "x"], label: "Claude\nCode")
+        XCTAssertEqual(request["name"], "A state: working")
+        XCTAssertEqual(request.label, "Claude Code")
+        let pile = "a" + String(repeating: "\u{301}", count: 5000)
+        XCTAssertNil(try Request("a", "status", [:], label: pile).label)
     }
 
     @MainActor func testFinishingEarlyLeavesNoScreenBehind() throws {
@@ -398,6 +492,47 @@ final class WindowTests: XCTestCase {
         XCTAssertFalse(fixture.target.restore(from: 1).returned, "Its screen must stay")
         fixture.target.bounds = { _ in CGRect(x: 90000, y: 0, width: 900, height: 700) }
         XCTAssertTrue(fixture.target.restore(from: 1).returned)
+    }
+
+    @MainActor func testPauseStopsTheRestOfABatch() throws {
+        let fixture = try Fixture()
+        let s = Space(Setup(name: "Form", target: fixture.target), owner: "a")
+        s.display = try fixture.display()
+        s.pending = nil
+        s.transition(.working, "Working")
+        let store = Spaces()
+        store.insert(s)
+        let (ref, name) = try control("Name", fixture.target.inspect(1, round: 1).1)
+        // Holds the queue, so that the pause lands before the interrupt is over.
+        let held = DispatchSemaphore(value: 0)
+        Task.detached { try? await fixture.target.run { held.wait() } }
+        RunLoop.main.run(until: Date() + 0.1)
+        store.pause(s)
+        let done = try fixture.target.perform([Action(ref: ref, control: name, text: "late")], display: 1)
+        held.signal()
+        XCTAssertNotNil(done.problem)
+        XCTAssertEqual(fixture.field.stringValue, "abc")
+    }
+
+    @MainActor func testApproveWaitsUntilTheEnd() {
+        func sheet(_ lines: Int) -> (NSButton, NSScrollView, NSObjectProtocol) {
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 190))
+            let text = NSTextView(frame: scroll.bounds)
+            text.string = Array(repeating: "Set “Name” to “Ada”", count: lines).joined(separator: "\n")
+            text.isVerticallyResizable = true
+            scroll.documentView = text
+            let approve = NSButton()
+            return (approve, scroll, App.enable(approve, afterReading: scroll))
+        }
+        let (short, _, one) = sheet(2)
+        XCTAssertTrue(short.isEnabled, "Nothing to scroll")
+        let (approve, scroll, two) = sheet(200)
+        XCTAssertFalse(approve.isEnabled)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 500))
+        XCTAssertFalse(approve.isEnabled, "Halfway is not the end")
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: (scroll.documentView?.frame.height ?? 0) - 190))
+        XCTAssertTrue(approve.isEnabled)
+        for watch in [one, two] { NotificationCenter.default.removeObserver(watch) }
     }
 
     @MainActor func testStoppingDoesNotWaitForASlowApp() throws {

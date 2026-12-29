@@ -4,14 +4,33 @@ name: Release
 on:
   push:
     tags: ["v*"]
-permissions:
-  contents: write
+permissions: {}
 jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # The tag ends up in commands below, so it may only look like a version.
+      - run: '[[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?$ ]]'
+        shell: bash
+      - run: make test
   release:
+    needs: test
     runs-on: macos-15
     timeout-minutes: 30
+    # Holds the signing certificate, and only a version tag may use it.
+    environment: release
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Read the notes
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -31,16 +50,16 @@ jobs:
           claude mcp add alcove -- "$HOME/Applications/alcove.app/Contents/MacOS/alcove" mcp
           ```
           END
-      - run: make test
+      - run: make dist VERSION="${GITHUB_REF_NAME#v}"
       # One certificate for every release lets alcove update itself and keep its permissions. Scripts/signing.sh
-      # makes it. Without it macOS would take every update for a new app, so there is no release.
-      - name: Load the signing certificate
+      # makes it. It is loaded after the build, so nothing that runs during the build can reach it.
+      - name: Sign
         run: |
           [ -n "$CERTIFICATE" ] || { echo "Run Scripts/signing.sh once, then run this again." >&2; exit 1; }
           keychain="$RUNNER_TEMP/alcove.keychain-db"
-          base64 -d <<< "$CERTIFICATE" > "$RUNNER_TEMP/alcove.p12"
+          trap 'rm -f "$RUNNER_TEMP/alcove.p12"; security delete-keychain "$keychain" || true' EXIT
+          (umask 077; base64 -d <<< "$CERTIFICATE" > "$RUNNER_TEMP/alcove.p12")
           security create-keychain -p "$PASSWORD" "$keychain"
-          # Otherwise it locks again after five minutes, and a universal build can take longer.
           security set-keychain-settings "$keychain"
           security unlock-keychain -p "$PASSWORD" "$keychain"
           security import "$RUNNER_TEMP/alcove.p12" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
@@ -48,11 +67,13 @@ jobs:
           security list-keychains -d user -s "$keychain" login.keychain-db
           identity="$(security find-identity -p codesigning "$keychain" | awk '/1\)/ {print $2; exit}')"
           [ -n "$identity" ] || { echo "The signing certificate could not be read." >&2; exit 1; }
-          echo "SIGN=$identity" >> "$GITHUB_ENV"
+          make sign SIGN="$identity"
+          make zip
+          # The same check as install.sh, so a release that nobody could install never goes out.
+          codesign --verify --strict -R "$(sed -n 's/^readonly SIGNED_BY=//p' install.sh | tr -d "'")" .build/alcove.app
         env:
           CERTIFICATE: ${{ secrets.SIGNING_CERTIFICATE }}
           PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
-      - run: make dist VERSION="${GITHUB_REF_NAME#v}"
       # A tag with a dash, such as v0.3.0-beta.1, never becomes the latest release that install.sh fetches.
       - run: |
           gh release create "$GITHUB_REF_NAME" .build/alcove.zip .build/alcove.zip.sha256 --verify-tag \

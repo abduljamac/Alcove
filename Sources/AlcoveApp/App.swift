@@ -271,7 +271,7 @@ import Carbon.HIToolbox
             scroll.documentView = text
             scroll.hasVerticalScroller = true
             alert.accessoryView = scroll
-            alert.informativeText = "Review the full proposed change below."
+            alert.informativeText = "Scroll to the end to approve."
         } else {
             alert.informativeText = details
         }
@@ -280,7 +280,9 @@ import Carbon.HIToolbox
         alert.addButton(withTitle: question ? "Do not answer" : "Deny").keyEquivalent = ""
         alert.addButton(withTitle: "Later").keyEquivalent = "\u{1b}"
         alert.window.initialFirstResponder = question ? answer : alert.buttons[1]
+        let watching = (alert.accessoryView as? NSScrollView).map { Self.enable(alert.buttons[0], afterReading: $0) }
         alert.beginSheetModal(for: window) { [weak self] response in
+            if let watching { NotificationCenter.default.removeObserver(watching) }
             guard s.access.revision == revision, response != .alertThirdButtonReturn else { return }
             let text = answer.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let allow = response == .alertFirstButtonReturn
@@ -291,6 +293,23 @@ import Carbon.HIToolbox
             }
             self?.spaces.decide(s, allow: allow, answer: text)
         }
+    }
+    /// Never approve what has not been shown in full.
+    static func enable(_ approve: NSButton, afterReading scroll: NSScrollView) -> NSObjectProtocol {
+        let text = scroll.documentView as? NSTextView
+        // Its real height, which is otherwise only worked out while drawing.
+        if let box = text?.textContainer { text?.layoutManager?.ensureLayout(for: box) }
+        text?.sizeToFit()
+        let check = {
+            let end = scroll.documentVisibleRect.maxY >= (scroll.documentView?.frame.height ?? 0) - 4
+            approve.isEnabled = approve.isEnabled || end
+        }
+        approve.isEnabled = false
+        check()
+        scroll.contentView.postsBoundsChangedNotifications = true
+        return NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: nil
+        ) { _ in MainActor.assumeIsolated(check) }
     }
     func stop(_ s: Space) {
         if s.phase == .unavailable {
@@ -370,6 +389,22 @@ import Carbon.HIToolbox
                 guard let self else { return }
                 for s in spaces.active where s.access.owner != nil { spaces.pause(s) }
             })
+        let ask = MenuAction("Ask Me Before Agents Change Anything") { [weak self] in
+            guard let self else { return }
+            spaces.askFirst.toggle()
+            UserDefaults.standard.set(spaces.askFirst, forKey: "AskFirst")
+            refreshMenu()
+        }
+        ask.state = spaces.askFirst ? .on : .off
+        menu.addItem(ask)
+        let pictures = MenuAction("Let Agents Take Pictures") { [weak self] in
+            guard let self else { return }
+            spaces.noPictures.toggle()
+            UserDefaults.standard.set(spaces.noPictures, forKey: "NoPictures")
+            refreshMenu()
+        }
+        pictures.state = spaces.noPictures ? .off : .on
+        menu.addItem(pictures)
         menu.addItem(MenuAction("Resource use…") { [weak self] in self?.resourceUse() })
         menu.addItem(
             MenuAction(updater.ready.map { "Update to \($0.version)…" } ?? "Check for Updates…") { [weak self] in

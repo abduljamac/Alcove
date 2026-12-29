@@ -3,7 +3,6 @@ import AppKit
 
 extension Spaces {
     func process(_ req: Request, send: @escaping (Reply) -> Void) throws {
-        watch(req)
         if req.command == "start" { return try start(req, send) }
         let mine = all.filter { $0.access.owner == req.client || $0.applicant == req.client }
         // The answer may have come after the last call gave up waiting. Pass it on once.
@@ -128,6 +127,8 @@ extension Spaces {
     }
 
     private func start(_ req: Request, _ send: @escaping (Reply) -> Void) throws {
+        watch(req)
+        meet(req.client)
         let name = req["name"].trimmingCharacters(in: .whitespacesAndNewlines)
         let named = active.first { $0.title.caseInsensitiveCompare(name) == .orderedSame }
         // The user may have set up a screen for this already.
@@ -135,8 +136,9 @@ extension Spaces {
             if s.access.owner == req.client {
                 throw Problem("You already have \(s.title), id \(s.id). " + s.phase.next)
             }
-            if s.awaitsAgent && !stopped.contains(req.client) {
+            if s.awaitsAgent && needsClick(req.client) == nil {
                 s.rebind(req.client, req.label)
+                applyRules(s)
                 s.setup.task = req["task"]
                 s.unannounced = true
                 s.transition(.working, "\(s.agent) joined")
@@ -146,6 +148,8 @@ extension Spaces {
             guard s.phase == .working, s.setup.target != nil || s.awaitsAgent, !s.busy else {
                 throw Problem("Another Space is called \(s.title). Choose a different name.")
             }
+            // Asking stops the agent that is at work, so a no has to stay a no.
+            if s.closed, s.access.owner != nil, needsClick(req.client) != nil { throw refusal(s) }
             s.refused.remove(req.client)
             s.pending = .attach(client: req.client, label: req.label, task: req["task"])
             s.transition(.review, "\(req.label ?? "An agent") asked to join")
@@ -154,10 +158,17 @@ extension Spaces {
             return
         }
         guard active.count < 8 else { throw Problem("All 8 Spaces are in use. Ask the user to stop one.") }
-        let s = Space(Setup(name: name, task: req["task"]), owner: req.client, label: req.label)
+        // What the user chose for this agent holds until they choose again. Finishing is not a way out of it.
+        var setup = all.first { $0.access.owner == req.client }?.setup ?? Setup()
+        setup.name = name
+        setup.task = req["task"]
+        setup.target = nil
+        setup.mode = Mode.all[0]
+        let s = Space(setup, owner: req.client, label: req.label)
+        applyRules(s)
         s.hint = req["app"].trimmingCharacters(in: .whitespacesAndNewlines)
         insert(s)
-        if stopped.contains(req.client) { askAgain(s) } else { open(s) }
+        if let new = needsClick(req.client) { askAgain(s, new: new) } else { open(s) }
         hold(s, req, send)
         update()
     }

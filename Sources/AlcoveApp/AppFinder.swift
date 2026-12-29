@@ -8,9 +8,14 @@ enum AppFinder {
 
     static var running: [NSRunningApplication] {
         NSWorkspace.shared.runningApplications.filter {
-            $0.activationPolicy == .regular && $0.processIdentifier != getpid()
+            $0.activationPolicy == .regular && !isAlcove($0)
         }
     }
+    /// alcove is never lent out. An agent could press Approve on its own request.
+    static func isAlcove(_ app: NSRunningApplication) -> Bool {
+        app.processIdentifier == getpid() || isAlcove(app.bundleIdentifier)
+    }
+    static func isAlcove(_ id: String?) -> Bool { id?.lowercased() == "com.abduljamac.alcove" }
     private static let folders =
         ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities"]
         + [NSHomeDirectory() + "/Applications"]
@@ -41,6 +46,7 @@ enum AppFinder {
         folders.flatMap { folder in
             ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [])
                 .filter { $0.hasSuffix(".app") }.map { URL(fileURLWithPath: folder + "/" + $0) }
+                .filter { !isAlcove(Bundle(url: $0)?.bundleIdentifier) }
         }
     }
 
@@ -79,6 +85,7 @@ enum AppFinder {
         }
     }
     private static func window(of app: NSRunningApplication, used: Set<CGWindowID>) async throws -> WindowTarget {
+        guard !isAlcove(app) else { throw Unknown(description: "alcove cannot be put in a Space.") }
         func look() -> [WindowTarget] { WindowTarget.windows(of: app).filter { !used.contains($0.id) } }
         if app.isHidden { app.unhide() }
         var found = look()

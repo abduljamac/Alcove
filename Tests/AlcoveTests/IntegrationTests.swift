@@ -206,7 +206,7 @@ final class IntegrationTests: XCTestCase {
         ])
         XCTAssertEqual(
             s.requestText,
-            "1. Set “Email” to “a@b.c”\n2. Replace “text area” with “Hi”")
+            "2 changes:\n1. Set “Email” to “a@b.c”\n2. Replace “text area” with “Hi”")
         XCTAssertEqual(s.headline, "wants to set 2 fields")
         s.pending = .act([Action(ref: "1.3", control: send, text: nil)])
         XCTAssertEqual(s.headline, "wants to press “Send”")
@@ -229,7 +229,7 @@ final class IntegrationTests: XCTestCase {
         DispatchQueue.global().async {
             defer { done.fulfill() }
             do {
-                let req = try JSONDecoder().decode(Request.self, from: channel.read(server, limit: 32768))
+                let req = try JSONDecoder().decode(Request.self, from: channel.read(server, limit: 32768, within: 5))
                 try req.validate()
                 XCTAssertEqual(req.command, "status")
                 try channel.write(JSONEncoder().encode(reply), to: server)
@@ -237,11 +237,11 @@ final class IntegrationTests: XCTestCase {
         }
         let request = try Request("test", "status", [:])
         try channel.write(JSONEncoder().encode(request), to: client)
-        let decoded = try JSONDecoder().decode(Reply.self, from: channel.read(client, limit: 12_000_000))
+        let decoded = try JSONDecoder().decode(Reply.self, from: channel.read(client, limit: 12_000_000, within: 5))
         XCTAssertEqual(decoded.png, reply.png)
         wait(for: [done], timeout: 8)
         try channel.write(Data([1, 2, 3]), to: server)
-        XCTAssertThrowsError(try channel.read(client, limit: 2))
+        XCTAssertThrowsError(try channel.read(client, limit: 2, within: 5))
     }
 
     func testEachConnectionProblemHasItsOwnMessage() throws {
@@ -295,6 +295,27 @@ final class IntegrationTests: XCTestCase {
         }
         wait(for: [done], timeout: 12)
         XCTAssertEqual(seen.withLock { $0 }, 1)
+    }
+
+    func testASlowSenderIsCutOff() throws {
+        let channel = LocalChannel(testID: UUID())
+        var ends = [Int32](repeating: 0, count: 2)
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends), 0)
+        let (reader, writer) = (ends[0], ends[1])
+        defer { close(reader) }
+        DispatchQueue.global().async {
+            // Says a long message is coming, then drips. Each byte alone arrives in good time.
+            var bytes: [UInt8] = [0, 0, 0xff, 0]
+            signal(SIGPIPE, SIG_IGN)
+            Darwin.write(writer, &bytes, 4)
+            for _ in 0..<40 where Darwin.write(writer, &bytes, 1) == 1 { usleep(50_000) }
+            close(writer)
+        }
+        let began = Date()
+        XCTAssertThrowsError(try channel.read(reader, limit: 65536, within: 0.4)) {
+            XCTAssertTrue("\($0)".contains("too long"), "\($0)")
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(began), 1.5)
     }
 
     func testSocketRoundTrip() throws {

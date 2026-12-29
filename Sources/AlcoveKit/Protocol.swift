@@ -162,7 +162,11 @@ public struct Request: Codable {
     public init(_ client: String, _ command: String, _ args: [String: String], label: String? = nil) throws {
         self.client = client
         self.command = command
-        self.label = label.map { String($0.filter { !$0.isNewline }.prefix(32)) }
+        // By size too, because marks can pile up on one letter without end.
+        self.label = label.map { String(Outline.plain($0).prefix(32)) }.flatMap { $0.utf8.count > 128 ? nil : $0 }
+        var args = args
+        for key in ["name", "app"] { args[key] = args[key].map { Outline.plain($0) } }
+        for key in ["task", "question", "summary"] { args[key] = args[key].map { Outline.plain($0, lines: true) } }
         arguments = args
         try validate()
     }

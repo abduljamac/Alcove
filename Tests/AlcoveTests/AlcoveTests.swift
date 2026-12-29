@@ -63,7 +63,7 @@ final class AlcoveTests: XCTestCase {
         XCTAssertThrowsError(try Request("one", "resume", ["id": "a"]))
         _ = try Request("one", "inspect", [:])
         _ = try Request("one", "start", ["name": "a", "task": "b", "app": "Safari"])
-        XCTAssertEqual(try Request("one", "inspect", [:], label: "Claude\nCode").label, "ClaudeCode")
+        XCTAssertEqual(try Request("one", "inspect", [:], label: "Claude\nCode").label, "Claude Code")
     }
     func testErrorsSayWhatToFix() {
         func message(_ command: String, _ args: [String: String]) -> String {

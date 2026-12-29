@@ -15,7 +15,7 @@ final class UpdaterTests: XCTestCase {
     }
     func testReadingTheLatestRelease() throws {
         func page(_ tag: String, _ files: [String]) -> Data {
-            let assets = files.map { #"{"name": "\#($0)", "browser_download_url": "https://example.com/\#($0)"}"# }
+            let assets = files.map { #"{"name": "\#($0)", "browser_download_url": "https://github.com/\#($0)"}"# }
             return Data(#"{"tag_name": "\#(tag)", "assets": [\#(assets.joined(separator: ","))]}"#.utf8)
         }
         let files = ["alcove.zip.sha256", "alcove.zip"]
@@ -25,6 +25,11 @@ final class UpdaterTests: XCTestCase {
         XCTAssertEqual(release.checksum.lastPathComponent, "alcove.zip.sha256")
         XCTAssertNil(try Release(page("v0.2.0", files), newerThan: "0.2.0"))
         XCTAssertNil(try Release(page("v0.3.0", []), newerThan: "0.2.0"), "The files may still be uploading")
+        let elsewhere = String(decoding: page("v0.3.0", files), as: UTF8.self)
+        for other in ["file:///", "http://github.com/", "https://example.com/"] {
+            let moved = Data(elsewhere.replacingOccurrences(of: "https://github.com/", with: other).utf8)
+            XCTAssertNil(try Release(moved, newerThan: "0.2.0"), other)
+        }
         XCTAssertThrowsError(try Release(Data("<html>".utf8), newerThan: "0.2.0"), "Not the same as being up to date")
     }
     func testChecksum() {

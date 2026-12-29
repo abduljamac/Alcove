@@ -13,11 +13,21 @@ public struct LocalChannel: Sendable {
     public static let patience = 25
     private let folder: String
     init(testID: UUID? = nil) {
-        folder = "/tmp/alcove-\(getuid())" + (testID.map { "-" + $0.uuidString } ?? "")
+        if let testID {
+            folder = "/tmp/alcove-\(getuid())-" + testID.uuidString
+            return
+        }
+        // Not /tmp, where another user of this Mac could take the name first and keep alcove from starting.
+        // From the account itself, because a program can change HOME.
+        let home = getpwuid(getuid()).map { String(cString: $0.pointee.pw_dir) } ?? NSHomeDirectory()
+        folder = home + "/Library/Application Support/alcove"
     }
     private var path: String { folder + "/agent.sock" }
     private func withAddress(_ action: (UnsafePointer<sockaddr>, socklen_t) -> Int32) throws {
         var addr = sockaddr_un()
+        guard path.utf8.count < MemoryLayout.size(ofValue: addr.sun_path) else {
+            throw Problem("The path of your home folder is too long for alcove.")
+        }
         let size = socklen_t(MemoryLayout<sockaddr_un>.size)
         addr.sun_family = sa_family_t(AF_UNIX)
         addr.sun_len = UInt8(size)
@@ -73,7 +83,9 @@ public struct LocalChannel: Sendable {
             }
         }
     }
-    func read(_ fd: Int32, limit: Int) throws -> Data {
+    /// `within` covers the whole message. Otherwise a sender of one byte at a time could hold on for days.
+    func read(_ fd: Int32, limit: Int, within: TimeInterval) throws -> Data {
+        let end = DispatchTime.now() + within
         func receive(_ length: Int) throws -> Data {
             var data = Data(count: length)
             try data.withUnsafeMutableBytes { (p: UnsafeMutableRawBufferPointer) in
@@ -85,6 +97,7 @@ public struct LocalChannel: Sendable {
                         throw Problem("alcove did not answer in time. Call status before you try again.")
                     }
                     guard n > 0 else { throw Problem("Connection ended. Call status before you try again.") }
+                    guard DispatchTime.now() < end else { throw Problem("The message took too long.") }
                     i += n
                 }
             }
@@ -103,9 +116,10 @@ public struct LocalChannel: Sendable {
             throw Self.unreachable(error.code.rawValue)
         }
         // Replies can wait for the user. Allow for that, plus the work that follows a decision.
-        try prepare(fd, wait: Self.patience + 20)
+        let wait = Self.patience + 20
+        try prepare(fd, wait: wait)
         try write(JSONEncoder().encode(request), to: fd)
-        return try JSONDecoder().decode(Reply.self, from: read(fd, limit: 12_000_000))
+        return try JSONDecoder().decode(Reply.self, from: read(fd, limit: 12_000_000, within: Double(wait)))
     }
     /// Opens alcove if an agent wants a window and nothing is listening. A request that was
     /// delivered is never sent again.
@@ -162,8 +176,9 @@ public struct LocalChannel: Sendable {
                 do {
                     _ = fcntl(peer, F_SETFL, 0)
                     try prepare(peer)
-                    var request = try JSONDecoder().decode(Request.self, from: read(peer, limit: 65536))
-                    try request.validate()
+                    let raw = try JSONDecoder().decode(Request.self, from: read(peer, limit: 65536, within: 10))
+                    // Made again rather than trusted, because any program can write to the socket.
+                    var request = try Request(raw.client, raw.command, raw.arguments, label: raw.label)
                     var length = socklen_t(MemoryLayout<pid_t>.size)
                     getsockopt(peer, SOL_LOCAL, LOCAL_PEERPID, &request.pid, &length)
                     let received = request

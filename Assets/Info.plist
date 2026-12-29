@@ -12,5 +12,5 @@
 <key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSScreenCaptureUsageDescription</key><string>Show live previews of virtual screens and provide window snapshots when you explicitly enable them.</string>
+<key>NSScreenCaptureUsageDescription</key><string>Show you live previews, and give agents pictures of the windows they work in. You can turn the pictures off in the alcove menu.</string>
 </dict></plist>

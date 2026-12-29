@@ -20,8 +20,8 @@ struct Setup {
 @MainActor final class Space {
     enum Pending {
         case start
-        /// The user stopped this agent, and it wants to start again.
-        case again
+        /// The user stopped this agent and it wants to start again, or it is new since they stopped one.
+        case again(new: Bool)
         /// A new agent wants in. It owns nothing until the user says yes.
         case attach(client: String, label: String?, task: String = "")
         case act([Action])
@@ -42,6 +42,8 @@ struct Setup {
     var waiters: [Waiter] = []
     var label: String?
     var hint = ""
+    /// The user has turned an agent away from this Space. That one, or a new face, may not ask again.
+    var closed = false
     /// Agents that were not let in and have not been told yet.
     var refused = Set<String>()
     var busy = false
@@ -120,7 +122,10 @@ struct Setup {
     var requestText: String {
         switch pending {
         case .start: return setup.task
-        case .again: return "You stopped \(agent) earlier. Let it start again?" + (setup.task.isEmpty ? "" : "\n" + setup.task)
+        case .again(let new):
+            return (new
+                ? "You stopped an agent a short while ago. Let \(agent) start?"
+                : "You stopped \(agent) earlier. Let it start again?") + (setup.task.isEmpty ? "" : "\n" + setup.task)
         case .attach(_, let label, let task):
             let name = label ?? "An agent"
             return
@@ -129,7 +134,8 @@ struct Setup {
                 + (task.isEmpty ? "" : "\n" + task)
         case .act(let steps):
             if steps.count == 1 { return steps[0].summary }
-            return steps.enumerated().map { "\($0 + 1). \($1.summary)" }.joined(separator: "\n")
+            // The number comes first, because a long text could push the steps after it out of sight.
+            return "\(steps.count) changes:\n" + steps.enumerated().map { "\($0 + 1). \($1.summary)" }.joined(separator: "\n")
         case .question(let question): return question
         case nil: return outcome
         }
@@ -138,7 +144,7 @@ struct Setup {
     var headline: String {
         switch pending {
         case .start: return hint.isEmpty ? "wants a window" : "wants a \(hint) window"
-        case .again: return "wants to start again"
+        case .again(let new): return new ? "wants to start" : "wants to start again"
         case .attach(_, let label, _): return "has \(label ?? "an agent") asking to join"
         case .act(let steps): return "wants to " + brief(steps)
         case .question(let question): return question
@@ -206,6 +212,14 @@ struct Waiter {
     var connectionIssue: String?
     /// Agents the user said no to. Each needs one click before it can start again.
     private(set) var stopped = Set<String>()
+    /// Agents alcove knew before the user last stopped one. An agent can come back under a new name, so for
+    /// an hour after a Stop anyone new needs the click too.
+    private var known = Set<String>()
+    private var guarded = [CGWindowID: (confirm: Bool, snapshots: Bool)]()
+    private var lastStop = Date.distantPast
+    /// The user's own rules for every Space an agent works in, from the menu.
+    var askFirst = UserDefaults.standard.bool(forKey: "AskFirst") { didSet { applyRules() } }
+    var noPictures = UserDefaults.standard.bool(forKey: "NoPictures") { didSet { applyRules() } }
     var active: [Space] { all.filter { $0.display != nil || $0.pending != nil || $0.phase == .starting } }
     func listen() {
         do {
@@ -338,6 +352,10 @@ struct Waiter {
                 var setup = s.setup
                 setup.target = chosen
                 setup.mode = .fitting(width: size.width, height: size.height)
+                if let rule = guarded[chosen.id] {
+                    setup.confirm = setup.confirm || rule.confirm
+                    setup.snapshots = setup.snapshots && rule.snapshots
+                }
                 begin(s, setup)
             } catch let unknown as AppFinder.Unknown {
                 guard s.access.revision == revision else { return }
@@ -456,6 +474,10 @@ struct Waiter {
             guard result.returned || force else { return false }
             s.returned = result.note
         }
+        // What the user chose for this window also holds for the next agent that asks for it.
+        if let window = s.setup.target?.id {
+            guarded[window] = s.setup.confirm || !s.setup.snapshots ? (s.setup.confirm, s.setup.snapshots) : nil
+        }
         s.preview.stop()
         s.display = nil
         s.setup.target = nil
@@ -474,15 +496,40 @@ struct Waiter {
         s.transition(end, reason)
         update()
     }
+    private func applyRules() { for s in active where s.access.owner != nil { applyRules(s) } }
+    /// Only ever stricter than what the Space already has.
+    func applyRules(_ s: Space) {
+        if askFirst { s.setup.confirm = true }
+        if noPictures { s.setup.snapshots = false }
+    }
+    /// Whether the user has to let this agent start. Nil if not, otherwise whether it is a new face.
+    func needsClick(_ client: String) -> Bool? {
+        if stopped.contains(client) { return false }
+        return known.contains(client) || Date().timeIntervalSince(lastStop) > 60 * 60 ? nil : true
+    }
+    func meet(_ client: String) {
+        guard Date().timeIntervalSince(lastStop) > 60 * 60 else { return }
+        if known.count > 500 { known.removeAll() }
+        known.insert(client)
+    }
+    private func refuse(_ client: String) {
+        stopped.insert(client)
+        known.remove(client)
+        lastStop = Date()
+    }
+    private func welcome(_ client: String) {
+        stopped.remove(client)
+        known.insert(client)
+    }
     /// The user pressed Stop. That is a no to an agent that was still at work, not only to this Space.
     func stopByUser(_ s: Space, force: Bool = false) {
-        if let agent = s.access.owner, !s.phase.terminal, s.phase != .unavailable { stopped.insert(agent) }
+        if let agent = s.access.owner, !s.phase.terminal, s.phase != .unavailable { refuse(agent) }
         stop(s, force: force)
     }
     /// Starts only once the user has let the agent back in.
-    func askAgain(_ s: Space) {
-        s.pending = .again
-        s.transition(.review, "The user stopped you earlier, so they have to allow this first")
+    func askAgain(_ s: Space, new: Bool) {
+        s.pending = .again(new: new)
+        s.transition(.review, "The user stopped \(new ? "an agent" : "you") earlier, so they have to allow this first")
         update()
     }
     func shutdown() {
@@ -494,6 +541,8 @@ struct Waiter {
         guard s.display != nil, s.canPause else { return }
         s.dropRequest()
         s.transition(.paused, reason)
+        // Whatever is left of a batch of edits stops here.
+        s.setup.target?.interrupt {}
         update()
     }
     func takeControl(_ s: Space) {
@@ -586,6 +635,7 @@ struct Waiter {
     private func gone(_ client: String) {
         helpers.removeValue(forKey: client)?.cancel()
         stopped.remove(client)
+        known.remove(client)
         for s in active where s.applicant == client { _ = withdraw(s, client) }
         for s in active where s.access.owner == client && !s.phase.terminal { finish(s, "The agent has closed") }
     }
@@ -595,13 +645,22 @@ struct Waiter {
         s.lifetime.lastUse = Date()
         switch pending {
         case .start, .again:
-            if let agent = s.access.owner { if allow { stopped.remove(agent) } else { stopped.insert(agent) } }
+            if let agent = s.access.owner { if allow { welcome(agent) } else { refuse(agent) } }
             if case .again = pending, allow { return open(s) }
             stop(s, "The user said no to this request.")
             return
         case .attach(let client, let label, _):
-            if allow { stopped.remove(client) }
-            if allow { s.rebind(client, label) } else { s.refused.insert(client) }
+            if allow {
+                welcome(client)
+                applyRules(s)
+            }
+            if allow {
+                s.rebind(client, label)
+            } else {
+                s.refused.insert(client)
+                s.closed = true
+                refuse(client)
+            }
             s.transition(.working, allow ? "\(s.agent) joined" : "The user said no to \(label ?? "a new agent")")
         case .question:
             s.transition(.working, allow ? "Answer: " + answer : "The user chose not to answer")

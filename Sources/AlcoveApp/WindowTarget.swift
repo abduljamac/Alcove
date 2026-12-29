@@ -38,7 +38,7 @@ struct Control {
     var text = ""
     var seen = true
     var length: Int { text.count }
-    var name: String { label.isEmpty ? kind : label }
+    var name: String { label.isEmpty ? kind : Outline.plain(label) }
     var kind: String { Self.spoken(role) }
 
     /// AXTextField becomes "text field".
@@ -120,7 +120,8 @@ struct Action {
     var summary: String {
         guard let text else { return "Press “\(control.name)”" }
         guard !text.isEmpty else { return "Clear “\(control.name)”" }
-        return (control.length > 0 ? "Replace “\(control.name)” with “" : "Set “\(control.name)” to “") + text + "”"
+        return (control.length > 0 ? "Replace “\(control.name)” with “" : "Set “\(control.name)” to “")
+            + Outline.plain(text, lines: true, mark: true) + "”"
     }
 }
 
@@ -156,8 +157,8 @@ final class WindowTarget: @unchecked Sendable {
             attr(window, "AXFullScreen") as? Bool != true,
             attr(window, kAXMinimizedAttribute) as? Bool != true
         else { return nil }
-        let title = string(window, kAXTitleAttribute)
-        name = (app.localizedName ?? "App") + (title.isEmpty ? "" : "  ·  " + title)
+        let title = Outline.plain(string(window, kAXTitleAttribute))
+        name = Outline.plain(app.localizedName ?? "App") + (title.isEmpty ? "" : "  ·  " + title)
         AXUIElementSetMessagingTimeout(window, 0.35)
     }
     /// Timeouts belong to one element, so set the process default too. Otherwise each control waits 6 s.
@@ -214,7 +215,7 @@ final class WindowTarget: @unchecked Sendable {
         guard result == .success, let focus else { return true }
         return CFEqual(focus, window)
     }
-    var title: String { string(window, kAXTitleAttribute) }
+    var title: String { Outline.plain(string(window, kAXTitleAttribute)) }
     /// Makes this the window its app gives the keyboard to.
     func focus() {
         AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)

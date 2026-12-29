@@ -5,10 +5,11 @@ SWIFT_FLAGS ?=
 VERSION ?=
 # A certificate gives every build one identity, so macOS keeps alcove's permissions. "-" signs without one.
 SIGN ?= -
+# "--options runtime" stops other programs from loading their code into alcove and using its permissions.
 BUILD = swift build -c release -debug-info-format none $(SWIFT_FLAGS)
 APP = .build/alcove.app
 CONTENTS = $(APP)/Contents
-.PHONY: app run install dist test benchmark mcp-config
+.PHONY: app sign zip run install dist test benchmark mcp-config
 
 app:
 	$(BUILD)
@@ -19,8 +20,11 @@ app:
 	cp Assets/Mark.svg $(CONTENTS)/Resources/
 	bin="$$($(BUILD) --show-bin-path)" && cp "$$bin"/{AlcoveApp,alcove} $(CONTENTS)/MacOS/
 	sips -s format icns Assets/AppIcon.png --out $(CONTENTS)/Resources/alcove.icns >/dev/null
-	codesign --force --sign "$(SIGN)" $(CONTENTS)/MacOS/alcove
-	codesign --force --sign "$(SIGN)" $(APP)
+	$(MAKE) sign
+
+sign:
+	codesign --force --options runtime --sign "$(SIGN)" $(CONTENTS)/MacOS/alcove
+	codesign --force --options runtime --sign "$(SIGN)" $(APP)
 	codesign --verify --strict $(APP)
 
 run: app
@@ -29,6 +33,9 @@ run: app
 # Universal build, zipped with a checksum for install.sh.
 dist:
 	$(MAKE) app SWIFT_FLAGS="--arch arm64 --arch x86_64"
+	$(MAKE) zip
+
+zip:
 	cd .build && ditto -ck --keepParent alcove.app alcove.zip && shasum -a 256 alcove.zip > alcove.zip.sha256
 
 # Build from source and install it the way a release installs.

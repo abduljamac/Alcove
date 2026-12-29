@@ -20,6 +20,17 @@ Agents start by themselves, alcove keeps itself up to date, and the name is now 
 - **Check for Updates…** in the menu looks straight away.
 - Moving to this version is the last manual install, and macOS asks for Accessibility and Screen Recording once more.
 
+**Safer**
+
+- **Ask Me Before Agents Change Anything** and **Let Agents Take Pictures** are now in the menu, and apply to every agent.
+- Other programs can no longer load their code into alcove and borrow its permissions.
+- An agent cannot ask for alcove's own window, or drop the choices you made for a Space by finishing and starting again.
+- For an hour after you press Stop or Deny, agents alcove has not met also need a click from you.
+- Hidden and misleading characters are removed from what agents and windows show you, and Approve stays off until you have scrolled to the end.
+- Pause stops an agent halfway through a list of changes.
+- The app and the installer refuse any version that is not signed with alcove's certificate.
+- Agents reach alcove through a private folder in your home folder. Restart agents that were open before you installed this version.
+
 **Fixed**
 
 - A failed edit or press is now reported to the agent as an error.

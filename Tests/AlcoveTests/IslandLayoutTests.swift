@@ -207,7 +207,7 @@ final class SpacingTests: XCTestCase {
             let list: [(String, Space.Pending?, Phase, String)] = [
                 ("short approval", .act([Action(ref: "1", control: field, text: "Ada")]), .review, "x"),
                 ("long approval", .act([Action(ref: "1", control: field, text: long)]), .review, "x"),
-                ("join", .attach(client: "x", label: "Codex"), .review, "x"), ("again", .again, .review, "x"),
+                ("join", .attach(client: "x", label: "Codex"), .review, "x"), ("again", .again(new: false), .review, "x"), ("new", .again(new: true), .review, "x"),
                 ("question", .question("Which one?"), .waiting, "x"), ("long question", .question(long), .waiting, "x"),
                 ("working", nil, .working, long), ("paused", nil, .paused, "Paused by you"),
                 ("long pause", nil, .paused, long), ("unavailable", nil, .unavailable, long),
