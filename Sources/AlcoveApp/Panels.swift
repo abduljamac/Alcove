@@ -533,19 +533,18 @@ extension App {
         }
     }
 
-    /// The panel can open under a moving pointer, so a button that says yes ignores the first 0.6 seconds.
+    /// The panel can open under a moving pointer, so a button that says yes ignores its first 0.6 seconds
+    /// on screen. They start once the panel has been drawn, which can take a busy Mac longer than that.
     @discardableResult private func armed(
         _ p: Pane, _ title: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ action: @escaping () -> Void
     ) -> ActionButton {
-        let ready = ProcessInfo.processInfo.systemUptime + 0.6
-        let act = { if ProcessInfo.processInfo.systemUptime >= ready { action() } }
-        let b = p.button(yes(title), x, y, width, 32, .mint, .night, act)
+        let b = p.button(yes(title), x, y, width, 32, .mint, .night, action)
         b.setAccessibilityLabel(title)
-        b.alphaValue = 0.45
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak b] in
-            b?.alphaValue = 1
+        b.ready = false
+        DispatchQueue.main.async { [weak b] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { b?.ready = true }
         }
-        islandApprove = act
+        islandApprove = { [weak b] in b?.trigger() }
         return b
     }
     /// The shortcut works only while the panel has the keyboard, so do not promise it otherwise.

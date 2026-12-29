@@ -65,7 +65,11 @@ func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular, mono: Bool = fals
                 (isHighlighted ? base.blended(withFraction: 0.23, of: ink) ?? base : base).cgColor
         }
     }
-    @objc func trigger() { onPress() }
+    /// Dimmed and deaf until it is.
+    var ready = true {
+        didSet { alphaValue = ready ? 1 : 0.45 }
+    }
+    @objc func trigger() { if ready { onPress() } }
     func show(_ symbol: String, _ color: NSColor, _ size: CGFloat = 12) {
         image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: size, weight: .medium))

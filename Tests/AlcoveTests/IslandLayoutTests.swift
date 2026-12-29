@@ -491,6 +491,27 @@ final class NotchTests: XCTestCase {
         XCTAssertNil(app.islandApprove)
     }
 
+    /// A busy Mac can take seconds to draw the panel. What was clicked before then was not an answer.
+    @MainActor func testASlowDrawDoesNotCountAsTimeToRead() throws {
+        let app = try makeApp()
+        defer { app.island?.hide() }
+        let s = space("Checkout", app)
+        s.pending = .attach(client: "x", label: nil)
+        s.transition(.review, "Asked to join")
+        app.toggleIsland()
+        usleep(700_000)
+        app.islandApprove?()
+        XCTAssertTrue(press("Approve", in: app.island?.contentView))
+        XCTAssertNotNil(s.pending)
+        // Once it has been on screen for a moment, it answers.
+        let limit = Date() + 10
+        while s.pending != nil && Date() < limit {
+            RunLoop.main.run(until: Date() + 0.05)
+            app.islandApprove?()
+        }
+        XCTAssertNil(s.pending)
+    }
+
     @MainActor func testStartNeedsAChoice() throws {
         let app = try makeApp()
         defer { app.island?.hide() }

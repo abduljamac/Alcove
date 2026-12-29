@@ -14,6 +14,7 @@ The alcove window is simpler. It shows what is running, then what has ended.
 **Fixed**
 
 - A click is no longer lost when the window redraws while the button is down.
+- On a busy Mac, a click made before the notch has finished drawing no longer counts as **Approve** or **Start**.
 - Pressing Return no longer reopens a Space you removed.
 - Closing the screen of finished work no longer replaces its result with “Space stopped”.
 - The activity list stays where you scrolled to while the agent works.
