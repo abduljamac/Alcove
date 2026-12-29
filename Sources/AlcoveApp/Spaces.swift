@@ -483,22 +483,40 @@ struct Waiter {
         s.held = false
         update()
     }
-    /// Apps move their windows in their own time. Look often, and ask a second time before giving up.
     private func put(
         _ target: WindowTarget, on id: CGDirectDisplayID, for s: Space, while live: () -> Bool
     ) async throws {
         guard live() else { return }
         let open = s.gate.pass()
-        for _ in 0..<2 {
-            guard live() else { return }
+        let there = try await Self.insist(while: live) {
             try await target.run { try target.place(on: id, while: open) }
-            for _ in 0..<15 {
-                guard live() else { return }
-                if (try? await target.run({ try target.verify(id) })) != nil { return }
-                try? await Task.sleep(nanoseconds: 50_000_000)
+        } until: {
+            (try? await target.run { try target.verify(id) }) != nil
+        }
+        if !there && live() { throw try await target.run { target.misfit(on: id) } }
+    }
+    /// An app keeps part of its window on a screen it knows, and takes a moment to notice a new one. Until
+    /// then it stops short or does not answer. So ask again, soon at first, then often enough to
+    /// catch a busy app when it does.
+    static func insist(
+        while live: () -> Bool, step: UInt64 = 50_000_000, _ ask: () async throws -> Void, until there: () async -> Bool
+    ) async throws -> Bool {
+        var trouble: Error?
+        // About five seconds in all.
+        for looks in [1, 2, 4] + Array(repeating: 8, count: 12) {
+            guard live() else { return false }
+            do {
+                try await ask()
+                trouble = nil
+            } catch { trouble = error }
+            for _ in 0..<looks {
+                guard live() else { return false }
+                if await there() { return true }
+                try? await Task.sleep(nanoseconds: step)
             }
         }
-        throw try await target.run { target.misfit(on: id) }
+        if let trouble, live() { throw trouble }
+        return false
     }
     /// Returns the window and ends the screen. False if the window is still there, and then so is the screen.
     private func giveBack(_ s: Space, force: Bool = false) -> Bool {

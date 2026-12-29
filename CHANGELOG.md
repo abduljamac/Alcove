@@ -7,8 +7,9 @@ Agents start by themselves, alcove keeps itself up to date, and the name is now 
 **Agents start by themselves**
 
 - Ask an agent to do something in an app and it gets a screen without you picking a window or pressing Start. alcove and the app open if they are closed.
-- The screen fits the window, so apps that cannot shrink no longer fail to start.
+- The screen fits the window, and alcove keeps asking until the app has noticed its new screen. Starting no longer fails with “The window is closed, minimised or outside its Space”.
 - Agents no longer ask before each change, and they can take pictures of the window. Both are in Options. You are nudged when something is wrong or the agent needs guidance.
+- Press Start on a window yourself and any agent that looks for work finds it there, and can begin without another click.
 - An agent can ask for an empty screen, and is told where its screen and window are, so it can use tools of its own.
 - When an agent closes or crashes, its windows come back straight away.
 - After you stop an agent or turn one away, it needs one click from you before it can start again, even if alcove was closed in between.

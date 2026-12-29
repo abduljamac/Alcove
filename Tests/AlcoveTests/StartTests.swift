@@ -258,6 +258,34 @@ final class StartTests: XCTestCase {
         XCTAssertEqual(two.phase, .working, "The user pressed Start")
     }
 
+    /// Seen with real apps: until one has noticed the new screen, its window stops short of it.
+    @MainActor func testAWindowIsAskedUntilItsAppNoticesTheScreen() async throws {
+        func attempt(noticesAfter needed: Int, _ failure: Error? = nil, live: @escaping (Int) -> Bool = { _ in true })
+            async throws -> (Bool, Int)
+        {
+            var asked = 0
+            let there = try await Spaces.insist(while: { live(asked) }, step: 1000) {
+                asked += 1
+                if asked < needed, let failure { throw failure }
+            } until: { asked >= needed }
+            return (there, asked)
+        }
+        var (there, asked) = try await attempt(noticesAfter: 1)
+        XCTAssertTrue(there && asked == 1, "Nothing extra when it works")
+        (there, asked) = try await attempt(noticesAfter: 5)
+        XCTAssertTrue(there && asked == 5)
+        (there, asked) = try await attempt(noticesAfter: 4, Problem("Too busy to answer"))
+        XCTAssertTrue(there && asked == 4, "A busy app is not a refusal")
+        (there, asked) = try await attempt(noticesAfter: 99)
+        XCTAssertFalse(there, "It does end")
+        (there, asked) = try await attempt(noticesAfter: 99) { $0 < 2 }
+        XCTAssertTrue(!there && asked == 2, "Stop is not argued with")
+        do {
+            _ = try await attempt(noticesAfter: 99, Problem("It said no"))
+            XCTFail("The reason is lost")
+        } catch { XCTAssertTrue("\(error)".contains("said no")) }
+    }
+
     @MainActor func testTwoAgentsNeverGetTheSameWindow() throws {
         let fixture = try Fixture()
         let store = makeStore { fixture.target }
@@ -471,8 +499,13 @@ final class StartTests: XCTestCase {
         s.display = try fixture.display()
         s.transition(.working, "Window ready")
         store.insert(s)
+        var told = ""
+        try call(store, "a", "status") { told = $0.text }
+        XCTAssertTrue(told.contains("“My screen”"), "An agent can find it: " + told)
         try call(store, "a", "start", ["name": "Other name", "task": "Look", "app": "Fixture"])
         XCTAssertEqual(s.access.owner, "a")
+        try call(store, "someone else", "status") { told = $0.text }
+        XCTAssertFalse(told.contains("My screen"), "Not once it is taken")
         XCTAssertNil(s.pending)
         // Taking over from another agent is a conflict, so that still asks, and says what for.
         s.busy = false

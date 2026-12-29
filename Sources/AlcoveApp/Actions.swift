@@ -22,7 +22,7 @@ extension Spaces {
             let live = mine.filter { !$0.phase.terminal }
             if req.command == "status" && live.count != 1 {
                 let list = (live.isEmpty ? Array(mine.prefix(3)) : live).map { $0.report() }
-                send(Reply(list.isEmpty ? "You have no Spaces. Call start." : list.joined(separator: "\n\n")))
+                send(Reply(list.isEmpty ? "You have no Spaces. " + invitation : list.joined(separator: "\n\n")))
                 return
             }
             guard let only = live.first else { throw Problem("You have no Space. Call start first.") }
@@ -128,6 +128,12 @@ extension Spaces {
         }
     }
 
+    /// The user can press Start first and send an agent there afterwards.
+    private var invitation: String {
+        let ready = active.filter(\.awaitsAgent).map { "“\($0.title)”" }
+        guard !ready.isEmpty else { return "Call start." }
+        return "The user has set up \(ready.joined(separator: ", ")) for an agent. To work there, call start with that name."
+    }
     private func start(_ req: Request, _ send: @escaping (Reply) -> Void) throws {
         watch(req)
         meet(req.client)
