@@ -25,7 +25,7 @@ public struct Access {
         if command == "status" { return }
         if command == "finish" && [.review, .waiting, .completed].contains(phase) { return }
         guard phase.permitsAgent else {
-            throw Problem("This Space is \(phase.rawValue.lowercased()). " + phase.next)
+            throw Problem("Not now. State: \(phase.rawValue.lowercased()). " + phase.next)
         }
     }
 }
