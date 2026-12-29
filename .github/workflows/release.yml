@@ -5,9 +5,10 @@ on:
   push:
     tags: ["v*"]
 permissions: {}
+# GitHub often has no Apple silicon Mac free and gives up after 15 minutes. The app is built for both kinds.
 jobs:
   test:
-    runs-on: macos-15
+    runs-on: macos-26-intel
     timeout-minutes: 20
     permissions:
       contents: read
@@ -21,7 +22,7 @@ jobs:
       - run: make test
   release:
     needs: test
-    runs-on: macos-15
+    runs-on: macos-26-intel
     timeout-minutes: 30
     # Holds the signing certificate, and only a version tag may use it.
     environment: release
