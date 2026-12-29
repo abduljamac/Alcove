@@ -37,7 +37,6 @@ final class StartTests: XCTestCase {
         XCTAssertEqual(s.phase, .starting)
         wait("The window is chosen") { s.setup.target != nil }
         XCTAssertNil(s.pending)
-        XCTAssertFalse(s.setup.confirm)
         XCTAssertTrue(replies.isEmpty, "The agent hears once the window is ready")
     }
 
@@ -166,7 +165,8 @@ final class StartTests: XCTestCase {
         let five = try XCTUnwrap(store.all.first { $0.title == "Five" })
         try call(store, "a", "finish", ["id": five.id, "summary": "Done"])
         store.stopByUser(five)
-        XCTAssertNil(try start("a", "Six").pending, "Clearing away finished work is not a no")
+        XCTAssertEqual(five.outcome, "Done")
+        XCTAssertNil(try start("a", "Six").pending, "A click that comes too late is not a no")
 
         // A screen the user made is not a way round it.
         store.stopByUser(try XCTUnwrap(store.all.first { $0.title == "Six" }))
@@ -181,27 +181,63 @@ final class StartTests: XCTestCase {
         wait("Screens are made for the rest") { made.contains("Two") && made.contains("Seven") }
     }
 
-    @MainActor func testTheUsersRulesOutliveOneSpace() throws {
+    /// Whatever the menu says holds for everyone, from that moment, and in both directions.
+    @MainActor func testTheMenuDecidesForEveryAgentAtOnce() throws {
         let store = makeStore { throw Problem("Not asked for") }
-        func start(_ client: String, _ name: String) throws -> Space {
-            try call(store, client, "start", ["name": name, "task": "x"])
-            return try XCTUnwrap(store.all.first { $0.title == name })
+        var taken = 0
+        store.picture = { _, _ in
+            taken += 1
+            return Data([1])
         }
-        let one = try start("a", "One")
-        one.setup.confirm = true
-        one.setup.snapshots = false
-        try call(store, "a", "finish", ["summary": "Done"])
-        let two = try start("a", "Two")
-        XCTAssertTrue(two.setup.confirm, "Finishing is not a way out of it")
-        XCTAssertFalse(two.setup.snapshots)
-        // From the menu, for everyone, also for work that has already begun.
-        let other = try start("b", "Three")
-        XCTAssertFalse(other.setup.confirm)
+        var fixtures = [Fixture]()
+        /// A Space at work in a window of its own, with a button to press.
+        func add(_ client: String) throws -> Space {
+            let fixture = try Fixture()
+            fixture.button("Send")
+            fixtures.append(fixture)
+            let s = Space(Setup(name: client, target: fixture.target), owner: client)
+            s.display = try fixture.display()
+            s.pending = nil
+            s.controls = try fixture.target.inspect(1, round: 1).1
+            s.transition(.working, "Working")
+            store.insert(s)
+            return s
+        }
+        func pictures(_ s: Space) throws -> Bool {
+            var reply: Reply?
+            do { try call(store, s.title, "snapshot") { reply = $0 } } catch { return false }
+            wait("An answer") { reply != nil }
+            return reply?.png != nil
+        }
+        /// Whether the user is asked before a change. The answer is no, so that nothing is pressed.
+        func asks(_ s: Space) throws -> Bool {
+            let send = try XCTUnwrap(s.controls.first { $0.value.label == "Send" }).key
+            s.gate.close()
+            try call(store, s.title, "press", ["ref": send])
+            guard case .act = s.pending else {
+                wait("The change is over") { !s.busy }
+                return false
+            }
+            store.decide(s, allow: false)
+            return true
+        }
+        let one = try add("a")
+        XCTAssertTrue(try pictures(one))
         store.askFirst = true
         store.noPictures = true
-        XCTAssertTrue(other.setup.confirm)
-        XCTAssertFalse(other.setup.snapshots)
-        XCTAssertTrue(try start("c", "Four").setup.confirm)
+        let two = try add("b")
+        for s in [one, two] {
+            XCTAssertTrue(try asks(s), s.title)
+            XCTAssertFalse(try pictures(s), s.title)
+        }
+        XCTAssertEqual(taken, 1, "Not taken, rather than taken and kept back")
+        try call(store, "a", "finish", ["summary": "Done"])
+        store.noPictures = false
+        store.askFirst = false
+        let three = try add("a")
+        XCTAssertTrue(try pictures(two), "Turning it back on works too")
+        XCTAssertTrue(try pictures(three), "Nor does an earlier Space hold it back")
+        XCTAssertFalse(try asks(three))
     }
 
     @MainActor func testPauseAlsoCatchesAnAgentThatIsNotAtWorkYet() throws {
@@ -302,21 +338,6 @@ final class StartTests: XCTestCase {
         XCTAssertTrue(store.active.contains { $0.trouble.contains("already belongs") })
     }
 
-    @MainActor func testTheMenuWinsFromASheetThatWasAlreadyOpen() throws {
-        let fixture = try Fixture()
-        let store = makeStore { throw Problem("Choose one.") }
-        try call(store, "a", "start", ["name": "One", "task": "x", "app": "Fixture"])
-        let s = try XCTUnwrap(store.active.first)
-        wait("The user is asked") { s.pending != nil }
-        var sheet = s.setup
-        sheet.target = fixture.target
-        store.askFirst = true
-        store.noPictures = true
-        try store.create(sheet, requested: s)
-        XCTAssertTrue(s.setup.confirm)
-        XCTAssertFalse(s.setup.snapshots)
-    }
-
     @MainActor func testTurningPicturesOffAlsoStopsTheOneBeingTaken() throws {
         let store = makeStore { throw Problem("Not asked for") }
         let s = Space(Setup(name: "One", target: try Fixture().target), owner: "a")
@@ -384,24 +405,6 @@ final class StartTests: XCTestCase {
         XCTAssertEqual(Array(open().stopped.keys), ["cli-old"])
     }
 
-    @MainActor func testTheUsersRulesStayWithTheWindow() throws {
-        let fixture = try Fixture()
-        let store = makeStore { fixture.target }
-        func start(_ client: String, _ name: String) throws -> Space {
-            try call(store, client, "start", ["name": name, "task": "x", "app": "Fixture"])
-            let s = try XCTUnwrap(store.all.first { $0.title == name })
-            wait("The window is chosen") { s.setup.target != nil }
-            return s
-        }
-        let one = try start("a", "One")
-        one.setup.confirm = true
-        one.setup.snapshots = false
-        try call(store, "a", "finish", ["summary": "Done"])
-        let two = try start("someone else", "Two")
-        XCTAssertTrue(two.setup.confirm, "Nor is coming back under another name")
-        XCTAssertFalse(two.setup.snapshots)
-    }
-
     @MainActor func testANoToJoiningStaysANo() throws {
         let store = makeStore { throw Problem("Not asked for") }
         let s = Space(Setup(name: "Busy", target: try Fixture().target), owner: "worker")
@@ -460,7 +463,6 @@ final class StartTests: XCTestCase {
         let store = makeStore { throw Problem("Not asked for") }
         try call(store, "a", "start", ["name": "Scratch", "task": "x"])
         let s = try XCTUnwrap(store.active.first)
-        s.setup.autoStop = false
         s.display = try Fixture().display()
         try call(store, "a", "finish", ["summary": "Changed my mind"])
         XCTAssertNil(s.display)
@@ -471,7 +473,7 @@ final class StartTests: XCTestCase {
         let store = makeStore { throw Problem("Not needed") }
         let s = Space(Setup(name: "My screen"))
         s.display = try Fixture().display()
-        s.lifetime = Lifetime(now: Date() - 3 * 60 * 60, idle: 120, maximum: 0)
+        s.lifetime = Lifetime(now: Date() - 3 * 60 * 60, idle: 120)
         s.transition(.working, "Screen connected")
         store.insert(s)
         try call(store, "a", "start", ["name": "My screen", "task": "Look"])
@@ -529,10 +531,6 @@ final class StartTests: XCTestCase {
         store.decide(s, allow: true)
         XCTAssertEqual(s.access.owner, "b")
         XCTAssertEqual(s.setup.task, "Send the invoice", "The user watches what is really going on")
-        // Once the user disconnects an agent, it cannot simply walk back in.
-        store.disconnect(s)
-        XCTAssertNil(s.access.owner)
-        XCTAssertFalse(s.awaitsAgent)
     }
 
     @MainActor func testFinishWorksWhileStarting() throws {
@@ -703,6 +701,38 @@ final class WindowTests: XCTestCase {
         XCTAssertTrue(fixture.target.restore(from: 1).returned)
     }
 
+    /// The app holds on to its window. Only a clear yes ends the Space without it.
+    @MainActor func testOnlyDisconnectLeavesTheWindowBehind() throws {
+        let fixture = try Fixture()
+        let app = App()
+        app.permissions = { [true, true] }
+        let s = Space(Setup(name: "Stuck", target: fixture.target), owner: "a")
+        s.pending = nil
+        s.display = try fixture.display()
+        s.transition(.working, "Working")
+        app.spaces.insert(s)
+        try fixture.target.place(on: 1)
+        fixture.window.minSize = NSSize(width: 700, height: 500)
+        app.spaces.stopByUser(s)
+        XCTAssertEqual(s.phase, .unavailable)
+        app.show(s)
+        defer { app.island?.hide() }
+        func press(_ name: String) throws {
+            func all(_ v: NSView?) -> [NSView] { v?.subviews.flatMap { [$0] + all($0) } ?? [] }
+            let found = all(app.island?.contentView).compactMap { $0 as? ActionButton }.first { $0.accessibilityLabel() == name }
+            try XCTUnwrap(found, "There is no “\(name)”").trigger()
+        }
+        try press("Try again")
+        XCTAssertEqual(s.phase, .unavailable, "Trying again is not giving up")
+        XCTAssertNotNil(s.display)
+        app.renderIsland()
+        try press("Disconnect…")
+        XCTAssertNotNil(s.display)
+        try press("Disconnect")
+        XCTAssertNil(s.display)
+        XCTAssertEqual(s.phase, .stopped)
+    }
+
     @MainActor func testPauseStopsTheRestOfABatch() throws {
         let fixture = try Fixture()
         let s = Space(Setup(name: "Form", target: fixture.target), owner: "a")
@@ -727,7 +757,6 @@ final class WindowTests: XCTestCase {
     @MainActor func testSteppingInDuringTheChecksStopsTheChange() throws {
         let ways: [(String, (Spaces, Space) -> Void)] = [
             ("pause", { $0.pause($1) }), ("take control", { $0.takeControl($1) }), ("stop", { $0.stop($1) }),
-            ("disconnect", { $0.disconnect($1) }),
         ]
         let changes: [(label: String, text: String?)] = [("Name", "late"), ("Send", nil)]
         for (name, stepIn) in ways {
@@ -779,27 +808,6 @@ final class WindowTests: XCTestCase {
         let other = try Fixture()
         tab.now = other.window
         XCTAssertThrowsError(try fixture.target.read(item, 1))
-    }
-
-    @MainActor func testApproveWaitsUntilTheEnd() {
-        func sheet(_ lines: Int) -> (NSButton, NSScrollView, NSObjectProtocol) {
-            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 190))
-            let text = NSTextView(frame: scroll.bounds)
-            text.string = Array(repeating: "Set “Name” to “Ada”", count: lines).joined(separator: "\n")
-            text.isVerticallyResizable = true
-            scroll.documentView = text
-            let approve = NSButton()
-            return (approve, scroll, App.enable(approve, afterReading: scroll))
-        }
-        let (short, _, one) = sheet(2)
-        XCTAssertTrue(short.isEnabled, "Nothing to scroll")
-        let (approve, scroll, two) = sheet(200)
-        XCTAssertFalse(approve.isEnabled)
-        scroll.contentView.scroll(to: NSPoint(x: 0, y: 500))
-        XCTAssertFalse(approve.isEnabled, "Halfway is not the end")
-        scroll.contentView.scroll(to: NSPoint(x: 0, y: (scroll.documentView?.frame.height ?? 0) - 190))
-        XCTAssertTrue(approve.isEnabled)
-        for watch in [one, two] { NotificationCenter.default.removeObserver(watch) }
     }
 
     @MainActor func testStoppingDoesNotWaitForASlowApp() throws {

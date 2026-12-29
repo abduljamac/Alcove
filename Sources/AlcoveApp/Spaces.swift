@@ -6,14 +6,6 @@ struct Setup {
     var name = ""
     var task = ""
     var mode = Mode.all[0]
-    var scale = 1
-    /// Minutes. An agent may work with tools of its own, which alcove never hears about.
-    var idle = 120
-    var maximum = 0
-    var autoStop = true
-    var snapshots = true
-    /// Ask the user before each change. Off, because the user already asked the agent to do the work.
-    var confirm = false
     var target: WindowTarget?
 }
 
@@ -68,8 +60,9 @@ struct Setup {
     var held = false
     /// What happened to the window when the Space ended.
     var returned = ""
-    var log: [(Date, String)] = []
     var outcome = ""
+    /// When that was.
+    var at = Date()
     /// The user has cleared it from the list.
     var cleared = false
     var agent: String {
@@ -87,10 +80,6 @@ struct Setup {
         pending = nil
     }
     var title: String { setup.name }
-    var displayTitle: String {
-        if let displayID { return "Display \(displayID)  ·  \(setup.mode.title)" }
-        return setup.mode.title
-    }
     /// What an agent sees. Always ends with what to do next.
     func report(_ note: String = "", next: String? = nil) -> String {
         var lines = ["id: \(id)", "space: \(title)", "state: \(phase.rawValue.lowercased())"]
@@ -169,8 +158,7 @@ struct Setup {
     }
     func note(_ text: String) {
         outcome = text
-        log.insert((Date(), String(text.prefix(260))), at: 0)
-        if log.count > 40 { log.removeLast() }
+        at = Date()
     }
     func transition(_ next: Phase, _ message: String) {
         access.change(next)
@@ -189,8 +177,8 @@ struct Waiter {
 }
 
 @MainActor final class Spaces {
-    /// Everything alcove remembers, newest first. An agent's next Space follows what the user chose in its last,
-    /// so clearing the list must not empty this.
+    /// Everything alcove remembers, newest first. An agent can still ask how its work ended, so clearing the
+    /// list must not empty this.
     private(set) var all = [Space]()
     /// What the user sees.
     var listed: [Space] { all.filter { !$0.cleared } }
@@ -231,13 +219,19 @@ struct Waiter {
     /// Agents alcove knew before the user last stopped one. An agent can come back under a new name, so for
     /// an hour after a Stop anyone new needs the click too.
     private var known = Set<String>()
-    private var guarded = [CGWindowID: (confirm: Bool, snapshots: Bool)]()
     private var lastStop: Date { didSet { memory?.set(lastStop, forKey: "LastStop") } }
     /// Nil in tests, which must not leave anything behind.
     private let memory: UserDefaults?
-    /// The user's own rules for every Space an agent works in, from the menu.
-    var askFirst = UserDefaults.standard.bool(forKey: "AskFirst") { didSet { applyRules() } }
-    var noPictures = UserDefaults.standard.bool(forKey: "NoPictures") { didSet { applyRules() } }
+    /// The user's own rules, from the menu. They hold for every agent from the moment they change, and are kept
+    /// nowhere else. Asking first is off, because the user already asked the agent to do the work.
+    var askFirst = UserDefaults.standard.bool(forKey: "AskFirst") {
+        didSet {
+            guard askFirst, !oldValue else { return }
+            // Changes that are under way and that nobody was asked about stop here. The agent can ask for the rest.
+            for s in active where s.access.owner != nil && s.phase == .working && s.busy { s.gate.close() }
+        }
+    }
+    var noPictures = UserDefaults.standard.bool(forKey: "NoPictures")
     init(memory: UserDefaults? = nil) {
         self.memory = memory
         lastStop = memory?.object(forKey: "LastStop") as? Date ?? .distantPast
@@ -381,10 +375,6 @@ struct Waiter {
                 var setup = s.setup
                 setup.target = chosen
                 setup.mode = .fitting(width: size.width, height: size.height)
-                if let rule = guarded[chosen.id] {
-                    setup.confirm = setup.confirm || rule.confirm
-                    setup.snapshots = setup.snapshots && rule.snapshots
-                }
                 begin(s, setup)
             } catch let unknown as AppFinder.Unknown {
                 guard s.access.revision == revision else { return }
@@ -408,12 +398,10 @@ struct Waiter {
     }
     private func begin(_ s: Space, _ setup: Setup) {
         s.setup = setup
-        // The sheet may have been open since before the user changed the menu.
-        if s.access.owner != nil { applyRules(s) }
         s.pending = nil
         s.trouble = ""
         s.awaited = nil
-        s.lifetime = Lifetime(idle: setup.idle, maximum: setup.maximum)
+        s.lifetime = Lifetime()
         s.transition(.starting, "Creating virtual screen")
         update()
         s.preview.onFailure = { [weak self, weak s] text in
@@ -433,10 +421,10 @@ struct Waiter {
         guard
             let display = AlcoveDisplay(
                 name: "alcove · " + setup.name, width: UInt32(setup.mode.width),
-                height: UInt32(setup.mode.height), scale: UInt32(setup.scale))
+                height: UInt32(setup.mode.height), scale: 1)
         else {
             s.setup.target = nil
-            s.transition(.failed, "macOS refused the display mode. Try 1280×720 at 1×.")
+            s.transition(.failed, "macOS refused to add a screen of \(setup.mode.title).")
             update()
             return
         }
@@ -450,9 +438,9 @@ struct Waiter {
         do {
             guard usable(id), let mode = CGDisplayCopyDisplayMode(id),
                 mode.width == setup.mode.width, mode.height == setup.mode.height,
-                mode.pixelWidth == setup.mode.width * setup.scale
+                mode.pixelWidth == setup.mode.width
             else {
-                throw Problem("Couldn’t get a separate display at \(setup.mode.title) / \(setup.scale)×.")
+                throw Problem("Couldn’t get a separate display at \(setup.mode.title).")
             }
             if let target = setup.target {
                 let free = await AppFinder.release(target, used: used, while: live)
@@ -535,10 +523,6 @@ struct Waiter {
             guard result.returned || force else { return false }
             s.returned = result.note
         }
-        // What the user chose for this window also holds for the next agent that asks for it.
-        if let window = s.setup.target?.id {
-            guarded[window] = s.setup.confirm || !s.setup.snapshots ? (s.setup.confirm, s.setup.snapshots) : nil
-        }
         s.preview.stop()
         s.display = nil
         s.setup.target = nil
@@ -550,25 +534,11 @@ struct Waiter {
         s.controls.removeAll()
         guard giveBack(s, force: force) else {
             s.transition(.unavailable, "Could not move the window back. Drag it to your screen, then try again.")
-            s.lifetime = Lifetime(idle: 0, maximum: 0)
             update()
             return
         }
-        // Closing the screen of finished work is no news.
-        if s.phase != end || s.outcome != reason { s.transition(end, reason) }
+        s.transition(end, reason)
         update()
-    }
-    private func applyRules() {
-        for s in active where s.access.owner != nil {
-            // Changes that are under way and that nobody was asked about stop here. The agent can ask for the rest.
-            if askFirst, !s.setup.confirm, s.phase == .working, s.busy { s.gate.close() }
-            applyRules(s)
-        }
-    }
-    /// Only ever stricter than what the Space already has.
-    func applyRules(_ s: Space) {
-        if askFirst { s.setup.confirm = true }
-        if noPictures { s.setup.snapshots = false }
     }
     /// Whether the user has to let this agent start. Nil if not, otherwise whether it is a new face.
     func needsClick(_ client: String) -> Bool? {
@@ -591,8 +561,8 @@ struct Waiter {
     }
     /// The user pressed Stop. That is a no to an agent that was still at work, not only to this Space.
     func stopByUser(_ s: Space, force: Bool = false) {
-        // Its screen was kept after the work was done. What came of it still counts.
-        if s.phase.terminal { return stop(s, s.outcome, end: s.phase, force: force) }
+        // It can finish while the button is being pressed. What came of it still counts, and the agent did nothing wrong.
+        guard !s.phase.terminal else { return }
         if let agent = s.access.owner, s.phase != .unavailable { refuse(agent) }
         stop(s, force: force)
         // No agent ever worked there, so there is nothing to read.
@@ -627,12 +597,6 @@ struct Waiter {
         s.setup.target?.interrupt {
             if resuming && s.helping { _ = s.setup.target?.restore(from: s.displayID) }
         }
-        update()
-    }
-    /// The screen and window stay. The agent has to ask to come back.
-    func disconnect(_ s: Space) {
-        s.rebind(nil, nil)
-        s.transition(.working, "Agent disconnected")
         update()
     }
     func takeControl(_ s: Space) {
@@ -691,10 +655,7 @@ struct Waiter {
     }
     /// The agent says it is done, or has gone.
     func finish(_ s: Space, _ summary: String) {
-        s.dropRequest()
-        if s.setup.autoStop || s.phase != .working { return stop(s, summary, end: .completed) }
-        s.transition(.completed, summary)
-        update()
+        stop(s, summary, end: .completed)
     }
     /// An agent no longer wants to join.
     func withdraw(_ s: Space, _ client: String) -> Reply {
@@ -740,7 +701,6 @@ struct Waiter {
         case .attach(let client, let label, let task):
             if allow {
                 welcome(client)
-                applyRules(s)
                 s.rebind(client, label)
                 s.setup.task = task
             } else {
@@ -797,7 +757,7 @@ struct Waiter {
                 self?.pause(s, String(describing: lost))
             } catch {
                 s.failed = true
-                s.note(String(describing: error))
+                if live() { s.note(String(describing: error)) }
             }
             // A press can change everything, so earlier refs stop working.
             if pressed {
@@ -812,15 +772,15 @@ struct Waiter {
 }
 
 extension Space {
-    func rebind(_ owner: String?, _ name: String?) {
+    func rebind(_ owner: String, _ name: String?) {
         access.bind(owner)
         // A screen can wait for hours before an agent joins. That is not the agent being idle.
         lifetime.lastUse = Date()
         label = name
         controls.removeAll()
         outline = ""
-        owes = owner != nil && setup.target != nil
-        if owner != nil { fresh = false }
+        owes = setup.target != nil
+        fresh = false
     }
     var canPause: Bool { [.working, .review, .waiting].contains(phase) }
     /// A screen the user made by hand, with no agent yet.

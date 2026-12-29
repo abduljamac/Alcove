@@ -57,12 +57,10 @@ final class IntegrationTests: XCTestCase {
         let s = working(store, owner: "a")
         s.pending = .question("Which one?")
         s.transition(.waiting, "Waiting for your answer")
-        s.lifetime = Lifetime(now: Date() - 45 * 60, idle: 30, maximum: 120)
+        s.lifetime = Lifetime(now: Date() - 45 * 60, idle: 30)
         store.check()
         XCTAssertEqual(s.phase, .waiting)
-        s.lifetime = Lifetime(now: Date() - 121 * 60, idle: 30, maximum: 120)
-        store.check()
-        XCTAssertEqual(s.phase, .stopped)
+        XCTAssertTrue(s.lifetime.expired(at: Date()), "It is the waiting that keeps it")
     }
 
     /// Agent b asks to join a Space that agent a is working in.
@@ -182,14 +180,13 @@ final class IntegrationTests: XCTestCase {
         XCTAssertTrue(s.report().contains("still work"))
     }
 
-    @MainActor func testLogTellsTheTruthAboutDecisions() {
+    @MainActor func testTheNewsTellsTheTruthAboutDecisions() {
         let store = Spaces()
         let s = working(store, owner: "a")
         let button = Control(node: AXUIElementCreateSystemWide(), role: "AXButton", label: "Send", canPress: true)
         s.pending = .act([Action(ref: "1.1", control: button, text: nil)])
         store.decide(s, allow: true)
-        XCTAssertEqual(s.log.first?.1, "Approved: press “Send”")
-        XCTAssertFalse(s.log.contains { $0.1.contains("said no") })
+        XCTAssertEqual(s.outcome, "Approved: press “Send”")
         s.helping = true
         store.stop(s)
         XCTAssertFalse(s.helping)

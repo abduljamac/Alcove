@@ -10,6 +10,7 @@ import AppKit
     var problem = ""
     var trusted = AXIsProcessTrusted()
     var changed: () -> Void = {}
+    var allow: () -> Void = {}
     private(set) var picked: Choice?
     private var rows: [(choice: Choice, view: Pane)] = []
     private var targets: [WindowTarget]?
@@ -64,7 +65,9 @@ import AppKit
             text(
                 "Needs Accessibility to use your windows.", 14, middle - 44, w - 28, 12.5, .stone,
                 center: true, lines: 2)
-            button("Allow Accessibility", (w - 160) / 2, middle, 160, 30, .raised, .amber) { privacy(false) }
+            button("Allow Accessibility", (w - 160) / 2, middle, 160, 30, .raised, .amber) { [weak self] in
+                self?.allow()
+            }
         }
         guard targets != nil, !choices.isEmpty else {
             guard trusted else { return }

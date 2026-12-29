@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.0
+
+alcove now lives entirely in the notch. The window is gone, and so is the Dock icon that came with it.
+
+- What has ended is a list in the notch, with what came of each beside it. **×** removes one and **Clear all** removes the rest. Press ⌥Space, or click the clock while an agent is working.
+- When the Space you are watching finishes, the notch stays open and shows the result.
+- Permissions are asked for in the notch, one at a time. It gets out of the way of System Settings and comes back for the next one. The live picture is offered once, and **Not now** is fine.
+- **Skip** tells an agent that you are not answering its question.
+- If a window cannot be moved back, the notch offers **Try again** and **Disconnect**.
+- The menu bar icon shows when alcove needs something from you. Its menu is shorter: only what you can do now, with the rest under **Settings**.
+
+**Gone with the window**
+
+- The activity log, all pictures side by side, and **Disconnect agent**. Use **Take control** or **■**.
+- The name, task, size, scale and time limits of a Space you start yourself. It is named after its app and fits its window. A Space still ends once its agent has been idle for two hours.
+- Asking first, and pictures, for one Space only. The menu has both for every agent.
+
+**Fixed**
+
+- **Ask Me Before Agents Change Anything** and **Let Agents Take Pictures** now work in both directions. Agents already at work kept the stricter choice after you had changed it back.
+- A click in the notch or in picture in picture is no longer lost when it redraws while the button is down.
+
 ## 0.3.1
 
 The alcove window is simpler. It shows what is running, then what has ended.

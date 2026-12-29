@@ -48,6 +48,8 @@ struct HoverIntent {
     private var retiring: UUID?
     /// Opened with a shortcut or a click, so moving the pointer away must not close it.
     var pinned = false
+    /// Asks for something the user has not seen yet, so a click elsewhere must not close it either.
+    var stays = false
     var hovering: Bool { intent.inside }
     var open: (() -> Void)?
     var dismiss: (() -> Void)?
@@ -92,7 +94,7 @@ struct HoverIntent {
             let opened = ProcessInfo.processInfo.systemUptime
             outsideClick = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) {
                 [weak self] event in
-                guard let self, event.timestamp > opened, !covers(NSEvent.mouseLocation) else { return }
+                guard let self, !stays, event.timestamp > opened, !covers(NSEvent.mouseLocation) else { return }
                 dismiss?()
             }
         }

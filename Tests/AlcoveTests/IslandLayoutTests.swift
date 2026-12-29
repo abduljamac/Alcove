@@ -108,7 +108,7 @@ final class IslandLayoutTests: XCTestCase {
     }
 }
 
-/// Everything in the notch and the window must fit: nothing overlapping, cut off, too near the edge or under the camera.
+/// Everything in the notch must fit: nothing overlapping, cut off, too near the edge or under the camera.
 final class SpacingTests: XCTestCase {
     private let long = String(repeating: "Ship the order to the warehouse, then email everyone involved. ", count: 12)
     private var screens: [(String, IslandLayout)] {
@@ -131,13 +131,13 @@ final class SpacingTests: XCTestCase {
     }
 
     @MainActor private func check(
-        _ p: Pane, _ layout: IslandLayout, _ name: String, open: Bool = true, inner: Bool = false, stacked: Bool = false
+        _ p: Pane, _ layout: IslandLayout, _ name: String, open: Bool = true, inner: Bool = false
     ) {
         let camera = inner ? nil : layout.camera.map {
             CGRect(x: (p.w - $0.width) / 2, y: 0, width: $0.width, height: layout.bar)
         }
         // What the eye sees, not the empty part of a label's frame.
-        var seen: [(label: String, frame: CGRect, back: Bool)] = []
+        var seen: [(label: String, frame: CGRect)] = []
         for view in p.subviews {
             var frame = view.frame
             var label = "\(type(of: view))"
@@ -153,9 +153,9 @@ final class SpacingTests: XCTestCase {
             if let list = view as? NSScrollView, let page = list.documentView as? Pane {
                 XCTAssertTrue(
                     page.frame.height <= list.frame.height + 0.5 || list.hasVerticalScroller, "\(name): hidden text")
-                check(page, layout, name + " list", open: false, inner: true, stacked: stacked)
+                check(page, layout, name + " list", open: false, inner: true)
             } else if let pane = view as? Pane {
-                check(pane, layout, name + " box", open: false, inner: true, stacked: stacked)
+                check(pane, layout, name + " box", open: false, inner: true)
             }
             if let text = view as? NSTextField, text.maximumNumberOfLines != 1, !text.isEditable, let cell = text.cell {
                 // Measured without the line limit, or clipped text would look like it fits.
@@ -178,7 +178,7 @@ final class SpacingTests: XCTestCase {
                     XCTAssertGreaterThanOrEqual(frame.width, min(needed, 56), "\(name): “\(label)” is unreadable")
                 }
             }
-            seen.append((label, frame, view is Pane || view is MonitorView))
+            seen.append((label, frame))
             XCTAssertGreaterThan(frame.width, 10, "\(name): “\(label)” has no width")
             let room = open ? p.bounds.insetBy(dx: 15, dy: 0).divided(atDistance: 18, from: .maxYEdge).remainder : p.bounds
             XCTAssertTrue(room.insetBy(dx: -0.5, dy: -0.5).contains(frame), "\(name): “\(label)” \(frame) leaves \(room)")
@@ -188,8 +188,6 @@ final class SpacingTests: XCTestCase {
         }
         for (i, a) in seen.enumerated() {
             for b in seen[(i + 1)...] {
-                // In the window, words and buttons lie on top of a picture. All of them has to be on it.
-                if stacked, a.back && a.frame.contains(b.frame) || b.back && b.frame.contains(a.frame) { continue }
                 let shared = a.frame.intersection(b.frame)
                 XCTAssertTrue(
                     shared.isNull || shared.width <= 1 || shared.height <= 1,
@@ -205,6 +203,7 @@ final class SpacingTests: XCTestCase {
             node: AXUIElementCreateSystemWide(), role: "AXTextField", label: "Delivery note", canSet: true)
         // An unconnected display, enough to show the controls that need one.
         let display = try XCTUnwrap(class_createInstance(AlcoveDisplay.self, 0) as? AlcoveDisplay)
+        let target = try Fixture().target
         func states(_ title: String) -> [(String, Space)] {
             let list: [(String, Space.Pending?, Phase, String)] = [
                 ("short approval", .act([Action(ref: "1", control: field, text: "Ada")]), .review, "x"),
@@ -213,12 +212,18 @@ final class SpacingTests: XCTestCase {
                 ("question", .question("Which one?"), .waiting, "x"), ("long question", .question(long), .waiting, "x"),
                 ("working", nil, .working, long), ("paused", nil, .paused, "Paused by you"),
                 ("long pause", nil, .paused, long), ("unavailable", nil, .unavailable, long),
+                ("leaving", nil, .unavailable, long), ("starting", nil, .starting, "Creating virtual screen"),
+                ("in a window", nil, .working, long), ("paused in a window", nil, .paused, long),
+                ("helping", nil, .paused, "You have control"), ("not allowed", nil, .paused, long),
             ]
             return list.map { name, pending, phase, outcome in
                 let s = Space(Setup(name: title, task: long), owner: "me", label: "Claude Code for a long team name")
                 s.pending = pending
-                s.display = display
+                if phase != .starting { s.display = display }
                 s.transition(phase, outcome)
+                if ["in a window", "paused in a window", "helping", "not allowed"].contains(name) { s.setup.target = target }
+                s.helping = name == "helping"
+                if name == "not allowed" { s.preview.fail(long) }
                 return (name, s)
             }
         }
@@ -231,6 +236,8 @@ final class SpacingTests: XCTestCase {
                             let active = [s] + (0..<others).map { Space(Setup(name: "Space \($0)"), owner: "me") }
                             let p = Pane(.clear)
                             p.frame.size = layout.body(.open).size
+                            app.parting = state == "leaving" ? s : nil
+                            app.permissions = { [state != "not allowed", state != "not allowed"] }
                             app.inspector(p, s, active, layout)
                             check(p, layout, "\(screen), \(state), \(others) others")
                         }
@@ -258,62 +265,42 @@ final class SpacingTests: XCTestCase {
                     }
                 }
             }
-            let p = Pane(.clear)
-            p.frame.size = layout.body(.closed).size
-            app.emptyTab(p, layout)
-            check(p, layout, "\(screen), empty", open: false)
+            for (past, need) in [(0, nil), (25, nil), (3, .accessibility)] as [(Int, App.Need?)] {
+                let p = Pane(.clear)
+                p.frame.size = layout.body(.closed).size
+                app.emptyTab(p, past, need, layout)
+                check(p, layout, "\(screen), empty, \(past)", open: false)
+            }
         }
     }
 
-    @MainActor func testTheWindowHasRoomForEveryState() throws {
+    @MainActor func testWhatHasEndedHasRoom() {
         _ = NSApplication.shared
-        let display = try XCTUnwrap(class_createInstance(AlcoveDisplay.self, 0) as? AlcoveDisplay)
-        let layout = screens[0].1
-        let states: [(Space.Pending?, Phase, Bool)] = [
-            (nil, .working, true), (.question(long), .waiting, true), (nil, .starting, false),
-            (.question("Which one?"), .waiting, true), (.start, .review, false), (nil, .paused, true),
-            (nil, .unavailable, true), (nil, .completed, true),
-        ]
-        for (width, height) in [(900, 620), (1050, 620), (1090, 700), (1190, 775), (1440, 900)] as [(CGFloat, CGFloat)] {
-            for (live, ended) in [(0, 0), (0, 1), (0, 12), (1, 0), (1, 4), (2, 2), (3, 1), (8, 17)] {
-                for allowed in [[true, true], [false, false]] {
-                    for words in ["", "Ready", long] {
-                        let app = App()
-                        app.permissions = { allowed }
-                        app.spaces.connectionIssue = allowed[0] ? nil : long
-                        for i in 0..<ended {
-                            let s = Space(Setup(name: "Old \(i) " + words.prefix(80)))
-                            s.transition([.stopped, .failed, .completed][i % 3], words)
-                            app.spaces.insert(s)
-                        }
-                        for (i, state) in states.prefix(live).enumerated() {
-                            let s = Space(Setup(name: "New \(i) " + words.prefix(80), task: words), owner: "me", label: "Claude Code " + words.prefix(60))
-                            s.pending = state.0
-                            if state.1 != .starting && state.1 != .review { s.display = display }
-                            if state.2 { s.preview.display = 1 }
-                            s.transition(state.1, words)
-                            app.spaces.insert(s)
-                            if i == 0 { app.arming = (s, Date()) }
-                        }
-                        XCTAssertEqual(app.spaces.active.count, live)
-                        let name = "\(width), \(live) live, \(ended) ended, \(allowed[0]), “\(words.prefix(5))”"
-                        let p = Pane()
-                        p.frame.size = CGSize(width: width, height: height)
-                        app.gallery(p, 0)
-                        check(p, layout, name, open: false, inner: true, stacked: true)
-                        let page = try XCTUnwrap(app.grid)
-                        for s in live == 8 && allowed[0] ? app.spaces.all : [] {
-                            let p = Pane()
-                            p.frame.size = CGSize(width: width, height: height)
-                            app.detail(p, s)
-                            check(p, layout, "\(name), page of \(s.phase.rawValue)", open: false, inner: true, stacked: true)
-                        }
-                        if live == 1 && ended == 4 && allowed[0] {
-                            let row = try XCTUnwrap(page.documentView?.subviews.first {
-                                $0.accessibilityLabel() == "Remove \(app.spaces.all[1].title) from the list"
-                            })
-                            XCTAssertLessThan(row.frame.maxY, page.frame.height, "\(name): what has ended is out of sight")
-                        }
+        // The list, the words beside it and the bar above them do not change one another, so each gets every
+        // case of its own, not every mix.
+        var cases: [(ended: Int, need: App.Need?, others: Int)] = [0, 1, 2, 25].map { ($0, nil, 0) }
+        for need in [.agents(long), .accessibility, .recording] as [App.Need] { cases += [(0, need, 0), (2, need, 1)] }
+        for others in [1, 8] { cases += [(0, nil, others), (1, nil, others)] }
+        for (screen, layout) in screens {
+            for words in ["", "Ready", long] {
+                for (count, need, others) in cases {
+                    let app = App()
+                    let list = (0..<count).map { i in
+                        let s = Space(
+                            Setup(name: "Old \(i) " + words.prefix(80), task: words), owner: "me",
+                            label: "Claude Code " + words.prefix(60))
+                        s.pending = nil
+                        s.transition([.stopped, .failed, .completed][i % 3], words)
+                        if i % 2 == 1 { s.at -= 40 * 24 * 60 * 60 }
+                        return s
+                    }
+                    let active = (0..<others).map { Space(Setup(name: "Space \($0)"), owner: "me") }
+                    for shown in need == nil ? [list.first] : [nil, list.first] {
+                        let p = Pane(.clear)
+                        p.frame.size = layout.body(.open).size
+                        app.home(p, list, shown, need, active, layout)
+                        let what = need.map { "\($0)".prefix(12) } ?? "fine"
+                        check(p, layout, "\(screen), \(count) ended, \(others) running, \(what)")
                     }
                 }
             }
@@ -348,6 +335,7 @@ final class NotchTests: XCTestCase {
             throw XCTSkip("Needs a screen")
         }
         let app = App()
+        app.permissions = { [true, true] }
         app.showTab = true
         return app
     }

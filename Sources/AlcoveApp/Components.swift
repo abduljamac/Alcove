@@ -69,7 +69,11 @@ func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular, mono: Bool = fals
     var ready = true {
         didSet { alphaValue = ready ? 1 : 0.45 }
     }
-    @objc func trigger() { if ready { onPress() } }
+    @objc func trigger() {
+        // The click has arrived, so whatever it changes can be drawn at once.
+        if Self.pressed === self { Self.pressed = nil }
+        if ready { onPress() }
+    }
     func show(_ symbol: String, _ color: NSColor, _ size: CGFloat = 12) {
         image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: size, weight: .medium))
@@ -236,8 +240,12 @@ enum Brand {
 
 @MainActor final class MenuAction: NSMenuItem {
     var work: () -> Void = {}
-    convenience init(_ title: String, _ shortcut: String = "", _ work: @escaping () -> Void) {
+    convenience init(
+        _ title: String, _ shortcut: String = "", _ modifiers: NSEvent.ModifierFlags = .command,
+        _ work: @escaping () -> Void
+    ) {
         self.init(title: title, action: #selector(runItem), keyEquivalent: shortcut)
+        keyEquivalentModifierMask = modifiers
         self.work = work
         target = self
     }

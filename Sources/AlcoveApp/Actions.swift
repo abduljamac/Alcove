@@ -82,7 +82,7 @@ extension Spaces {
                 update()
             }
         case "snapshot":
-            guard s.setup.snapshots else { throw Problem("The user did not allow images. Use inspect.") }
+            guard !noPictures else { throw Problem("The user did not allow images. Use inspect.") }
             let revision = s.access.revision
             s.busy = true
             Task {
@@ -91,7 +91,7 @@ extension Spaces {
                     s.busy = false
                     guard s.access.revision == revision else { throw Problem("The Space changed. " + s.phase.next) }
                     // The user may have turned pictures off while this one was being taken.
-                    guard s.setup.snapshots else { throw Problem("The user did not allow images. Use inspect.") }
+                    guard !noPictures else { throw Problem("The user did not allow images. Use inspect.") }
                     send(Reply("The window now.", png: png))
                 } catch {
                     s.busy = false
@@ -116,14 +116,14 @@ extension Spaces {
                 }
                 return Action(ref: ref, control: item, text: text)
             }
-            if s.setup.confirm {
+            if askFirst {
                 s.pending = .act(steps)
                 s.transition(.review, "Asked to " + s.brief(steps))
             } else {
                 apply(s, steps)
             }
             hold(s, req, send)
-            if s.setup.confirm { update() } else { recordProgress() }
+            if askFirst { update() } else { recordProgress() }
         default: throw Problem("Unsupported command.")
         }
     }
@@ -146,7 +146,6 @@ extension Spaces {
             }
             if s.awaitsAgent && needsClick(req.client) == nil {
                 s.rebind(req.client, req.label)
-                applyRules(s)
                 s.setup.task = req["task"]
                 s.unannounced = true
                 s.transition(.working, "\(s.agent) joined")
@@ -166,14 +165,7 @@ extension Spaces {
             return
         }
         guard active.count < 8 else { throw Problem("All 8 Spaces are in use. Ask the user to stop one.") }
-        // What the user chose for this agent holds until they choose again. Finishing is not a way out of it.
-        var setup = all.first { $0.access.owner == req.client }?.setup ?? Setup()
-        setup.name = name
-        setup.task = req["task"]
-        setup.target = nil
-        setup.mode = Mode.all[0]
-        let s = Space(setup, owner: req.client, label: req.label)
-        applyRules(s)
+        let s = Space(Setup(name: name, task: req["task"]), owner: req.client, label: req.label)
         s.hint = req["app"].trimmingCharacters(in: .whitespacesAndNewlines)
         insert(s)
         if let new = needsClick(req.client) { askAgain(s, new: new) } else { open(s) }

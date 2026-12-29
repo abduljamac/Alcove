@@ -33,28 +33,23 @@ final class AlcoveTests: XCTestCase {
     }
     func testNoCaptureWhileHidden() {
         XCTAssertNil(PreviewSpec.combined([]))
-        let gallery = PreviewSpec(width: 900, active: false)
-        XCTAssertEqual(gallery.fps, 2)
-        XCTAssertEqual(gallery.width, 480)
     }
     func testHighestVisibleDemandWins() {
-        let small = PreviewSpec(width: 380, active: true)
-        let large = PreviewSpec(width: 3000, active: true)
+        let small = PreviewSpec(width: 380)
+        let large = PreviewSpec(width: 3000)
         XCTAssertEqual(PreviewSpec.combined([small, large, small]), large)
-        XCTAssertEqual(large.fps, 60)
         XCTAssertEqual(large.width, 1920)
         XCTAssertEqual(small.width, 640)
     }
-    func testDurationAndIdleLimits() {
+    func testIdleLimit() {
         let start = Date(timeIntervalSince1970: 100)
-        var life = Lifetime(now: start, idle: 1, maximum: 2)
+        var life = Lifetime(now: start, idle: 1)
         XCTAssertFalse(life.expired(at: start + 59))
         XCTAssertTrue(life.expired(at: start + 60))
+        XCTAssertFalse(life.expired(at: start + 9999, idling: false))
         life.lastUse = start + 110
-        XCTAssertFalse(life.expired(at: start + 119))
-        XCTAssertTrue(life.expired(at: start + 120))
-        XCTAssertFalse(Lifetime(now: start, idle: 1, maximum: 0).expired(at: start + 9999, idling: false))
-        XCTAssertFalse(Lifetime(now: start, idle: 0, maximum: 0).expired(at: start + 100000))
+        XCTAssertFalse(life.expired(at: start + 169))
+        XCTAssertTrue(life.expired(at: start + 170))
     }
     func testRequestValidation() throws {
         XCTAssertThrowsError(try Request("one", "start", ["name": "", "task": "x"]))

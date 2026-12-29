@@ -28,7 +28,15 @@ The agent carries on by itself until something is wrong or it needs guidance. Th
 
 Answer right there and it picks up where it left off. The dots beside **Expenses** are two other agents, each on a screen of its own.
 
-<img src="Assets/Question.webp" width="100%" alt="The notch, open on the Expenses Space. It says Waiting for you, Codex, and asks which day the taxi was. There is a box to type an answer in and a Reply button." />
+<img src="Assets/Question.webp" width="100%" alt="The notch, open on the Expenses Space. It says Waiting for you, Codex, and asks which day the taxi was. There is a box to type an answer in, a Reply button and a Skip button." />
+
+### It keeps what came of it
+
+> Use alcove to add my December receipts to the expenses page, and tell me what is left to do.
+
+When the work is done the window comes back, and the notch says how it went. Everything that has ended stays there until you clear it.
+
+<img src="Assets/Ended.webp" width="100%" alt="The notch, open on what has ended. On the left is a list: Receipts, Release notes, Flights and Zen, each with a time and a cross to remove it. On the right it says Completed, Codex, and: Added 4 receipts. The taxi was on 3 December, as you said. Nothing is submitted yet. Below that are New Space and Clear all." />
 
 ### More to try
 
@@ -46,12 +54,12 @@ Needs macOS 14 or later. No password or admin rights.
 curl -fsSL https://raw.githubusercontent.com/abduljamac/alcove/main/install.sh | bash
 ```
 
-alcove opens and asks for two permissions:
+The notch opens and asks for two permissions, one after the other:
 
 - **Accessibility** lets it move windows, and lets agents work in them.
-- **Screen Recording** gives you the live picture. Agents can also take pictures of the window they are working in. Without it they still work, but you cannot watch.
+- **Screen Recording** gives you the live picture. Agents can also take pictures of the window they are working in. Without it they still work, but you cannot watch. **Not now** skips it.
 
-After that it keeps itself up to date, and never restarts while an agent is working.
+After that it keeps itself up to date, and never restarts while an agent is working. There is no window and no Dock icon. Everything is in the notch, with a few settings in the menu bar.
 
 ## Connect your agent
 
@@ -80,15 +88,16 @@ For any other MCP client, add what this prints to its settings:
 | Look in | Point at the notch. Move away to close it. |
 | Keep it open and use the keyboard | Click it, or press ⌥Space |
 | Do a bit yourself, then hand it back | **Take control** |
-| Pause the agent | **Ⅱ** in the notch, or **Pause all agents** in the menu |
-| Stop it and get the window back | **■** in the notch, or on its picture in the alcove window |
-| Clear away what has ended | **×** beside it in the alcove window, or **Clear all** |
+| Pause the agent | **Ⅱ** in the notch, or **Pause All Agents** in the menu bar |
+| Stop it and get the window back | **■** in the notch |
+| Read what came of earlier work | Press ⌥Space, or click the clock in the notch while an agent is working |
+| Clear it away | **×** beside it in that list, or **Clear all** |
 | Keep watching while you work | ⌥P for picture in picture |
 | Switch between agents | ⌃1 to ⌃8 |
-| Approve each change yourself | Tick **Ask Me Before Agents Change Anything** in the menu |
-| Stop agents taking pictures | Untick **Let Agents Take Pictures** in the menu |
+| Approve each change yourself | Tick **Ask Me Before Agents Change Anything** under **Settings** in the menu bar |
+| Stop agents taking pictures | Untick **Let Agents Take Pictures** under **Settings** in the menu bar |
 
-After you stop an agent, it needs one click from you before it can start again, even if alcove was closed in between. On a screen without a notch, a small tab appears at the top while an agent is working.
+After you stop an agent, it needs one click from you before it can start again, even if alcove was closed in between. On a screen without a notch, a small tab appears at the top while an agent is working, and ⌥Space opens the rest.
 
 ## What the agent gets
 

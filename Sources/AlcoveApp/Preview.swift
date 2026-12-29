@@ -60,8 +60,8 @@ final class Frames: NSObject, SCStreamOutput, SCStreamDelegate {
     private var current: PreviewSpec?
     private(set) var pixelWidth = 0
     var streamLabel: String? {
-        guard let current, stream != nil else { return nil }
-        return "\(pixelWidth)×\(pixelWidth*9/16) · up to \(current.fps) fps"
+        guard current != nil, stream != nil else { return nil }
+        return "\(pixelWidth)×\(pixelWidth*9/16) · up to \(PreviewSpec.fps) fps"
     }
     private var pending: Task<Void, Never>?
     private var running = false
@@ -78,7 +78,7 @@ final class Frames: NSObject, SCStreamOutput, SCStreamDelegate {
             fail(error.localizedDescription)
         }
     }
-    private func fail(_ text: String) {
+    func fail(_ text: String) {
         guard problem != text else { return }
         problem = text
         frames.show([])
@@ -137,7 +137,7 @@ final class Frames: NSObject, SCStreamOutput, SCStreamDelegate {
             config.width = min(nativeWidth, spec.width)
             config.height = config.width * 9 / 16
             config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-            config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(spec.fps))
+            config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(PreviewSpec.fps))
             config.queueDepth = 3
             config.showsCursor = true
             config.capturesAudio = false
@@ -184,17 +184,15 @@ final class MonitorView: NSView {
     let video = AVSampleBufferDisplayLayer()
     private let label = NSTextField(labelWithString: "Preparing preview…")
     private let hub: PreviewHub
-    private let active: Bool
     private var lastSize = CGSize.zero
     var isShown: Bool {
         window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor && !visibleRect.isEmpty
     }
     var spec: PreviewSpec {
-        PreviewSpec(width: Int(bounds.width * (window?.backingScaleFactor ?? 1)), active: active)
+        PreviewSpec(width: Int(bounds.width * (window?.backingScaleFactor ?? 1)))
     }
-    init(_ hub: PreviewHub, active: Bool) {
+    init(_ hub: PreviewHub) {
         self.hub = hub
-        self.active = active
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor

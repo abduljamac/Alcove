@@ -46,13 +46,11 @@ public struct Mode: Equatable {
 }
 
 public struct PreviewSpec: Equatable {
-    public let width, fps: Int
-    public init(width: Int, active: Bool) {
-        self.width = active ? min(1920, max(640, ((width + 159) / 160) * 160)) : 480
-        fps = active ? 60 : 2
-    }
+    public static let fps = 60
+    public let width: Int
+    public init(width: Int) { self.width = min(1920, max(640, ((width + 159) / 160) * 160)) }
     public static func combined(_ requests: [PreviewSpec]) -> PreviewSpec? {
-        requests.max { ($0.fps, $0.width) < ($1.fps, $1.width) }
+        requests.max { $0.width < $1.width }
     }
 }
 
@@ -214,18 +212,17 @@ public struct Reply: Codable {
     public static func error(_ text: String) -> Reply { Reply(text, ok: false) }
 }
 
+/// How long a Space may stand unused.
 public struct Lifetime {
-    public var started, lastUse: Date
-    public var idle: Int, maximum: Int
-    public init(now: Date = Date(), idle: Int = 30, maximum: Int = 120) {
-        started = now
+    public var lastUse: Date
+    /// Minutes. An agent may work with tools of its own, which alcove never hears about.
+    public var idle: Int
+    public init(now: Date = Date(), idle: Int = 120) {
         lastUse = now
         self.idle = idle
-        self.maximum = maximum
     }
     /// Idle time only counts while an agent could be working, never while it waits for the user.
     public func expired(at now: Date, idling: Bool = true) -> Bool {
-        (idling && idle > 0 && now.timeIntervalSince(lastUse) >= Double(idle * 60))
-            || (maximum > 0 && now.timeIntervalSince(started) >= Double(maximum * 60))
+        idling && now.timeIntervalSince(lastUse) >= Double(idle * 60)
     }
 }
