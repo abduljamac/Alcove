@@ -31,7 +31,7 @@ struct HoverIntent {
     }
 }
 
-/// Never activates Alcove. It takes the keyboard only for a shortcut or a reply, then gives it back.
+/// Never activates alcove. It takes the keyboard only for a shortcut or a reply, then gives it back.
 @MainActor final class IslandPanel: NSPanel {
     private let root = IslandView(.clear)
     /// The shadow has its own window. Its soft pixels would otherwise swallow clicks meant for other apps.
@@ -75,7 +75,7 @@ struct HoverIntent {
         let backdrop = Pane(.clear)
         shade.contentView = backdrop
         becomesKeyOnlyIfNeeded = true
-        setAccessibilityLabel("Alcove")
+        setAccessibilityLabel("alcove")
         contentView = root
         root.panel = self
         root.prepare(shadowIn: backdrop)

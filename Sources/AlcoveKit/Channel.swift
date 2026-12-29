@@ -1,6 +1,11 @@
 import Darwin
 import Foundation
 
+/// Nothing is listening. The only failure that opening alcove can fix.
+public struct NotRunning: Error, CustomStringConvertible {
+    public let description = "alcove is not running. Call start to open it, or ask the user to."
+}
+
 // One framed call per connection. No TCP port, polling or shared data files.
 public struct LocalChannel: Sendable {
     public static let shared = LocalChannel()
@@ -22,12 +27,24 @@ public struct LocalChannel: Sendable {
         }
         if rc != 0 { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
+    /// Each cause needs a different fix, so never report one as another.
+    static func unreachable(_ code: Int32) -> Error {
+        switch code {
+        case ENOENT, ECONNREFUSED: return NotRunning()
+        case EPERM, EACCES:
+            return Problem(
+                "This program is not allowed to reach alcove, usually because it runs in a sandbox. Opening alcove will not help. Use alcove's MCP tools instead of the command line."
+            )
+        default: return Problem("Could not reach alcove: \(String(cString: strerror(code))).")
+        }
+    }
     private func verifyFolder() throws {
         var record = stat()
-        guard lstat(folder, &record) == 0, record.st_uid == getuid(),
-            record.st_mode & S_IFMT == S_IFDIR, record.st_mode & 0o077 == 0
-        else {
-            throw Problem("Alcove is not running. Ask the user to open it.")
+        guard lstat(folder, &record) == 0 else { throw Self.unreachable(errno) }
+        guard record.st_uid == getuid(), record.st_mode & S_IFMT == S_IFDIR, record.st_mode & 0o077 == 0 else {
+            throw Problem(
+                "\(folder) is not private to this user, so alcove will not use it. Quit alcove, delete that folder and open alcove again."
+            )
         }
     }
     private func prepare(_ fd: Int32, wait: Int = 10) throws {
@@ -64,7 +81,10 @@ public struct LocalChannel: Sendable {
                 while i < length {
                     let n = Darwin.read(fd, p.baseAddress!.advanced(by: i), length - i)
                     if n < 0 && errno == EINTR { continue }
-                    guard n > 0 else { throw Problem("Connection ended. Check Space status before retrying.") }
+                    if n < 0 && errno == EAGAIN {
+                        throw Problem("alcove did not answer in time. Call status before you try again.")
+                    }
+                    guard n > 0 else { throw Problem("Connection ended. Call status before you try again.") }
                     i += n
                 }
             }
@@ -79,13 +99,26 @@ public struct LocalChannel: Sendable {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw Problem("Failed to create local socket.") }
         defer { close(fd) }
-        do { try withAddress { connect(fd, $0, $1) } } catch {
-            throw Problem("Alcove is not running. Ask the user to open it.")
+        do { try withAddress { connect(fd, $0, $1) } } catch let error as POSIXError {
+            throw Self.unreachable(error.code.rawValue)
         }
         // Replies can wait for the user. Allow for that, plus the work that follows a decision.
         try prepare(fd, wait: Self.patience + 20)
         try write(JSONEncoder().encode(request), to: fd)
         return try JSONDecoder().decode(Reply.self, from: read(fd, limit: 12_000_000))
+    }
+    /// Opens alcove if an agent wants a window and nothing is listening. A request that was
+    /// delivered is never sent again.
+    public func call(_ request: Request, opening: () -> Bool, patience: TimeInterval = 10) throws -> Reply {
+        do { return try call(request) } catch let issue as NotRunning {
+            guard request.command == "start", opening() else { throw issue }
+        }
+        let limit = Date() + patience
+        while Date() < limit {
+            usleep(100_000)
+            do { return try call(request) } catch is NotRunning { continue }
+        }
+        throw Problem("alcove was opened but is not answering. Ask the user to check it.")
     }
     public func listen(handler: @escaping (Request, @escaping (Reply) -> Void) -> Void) throws
         -> DispatchSourceRead
@@ -95,7 +128,7 @@ public struct LocalChannel: Sendable {
         let lock = open(folder + "/lock", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else {
             if lock >= 0 { close(lock) }
-            throw Problem("Another Alcove instance is already listening.")
+            throw Problem("Another alcove instance is already listening.")
         }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         unlink(path)
@@ -129,10 +162,13 @@ public struct LocalChannel: Sendable {
                 do {
                     _ = fcntl(peer, F_SETFL, 0)
                     try prepare(peer)
-                    let request = try JSONDecoder().decode(Request.self, from: read(peer, limit: 65536))
+                    var request = try JSONDecoder().decode(Request.self, from: read(peer, limit: 65536))
                     try request.validate()
+                    var length = socklen_t(MemoryLayout<pid_t>.size)
+                    getsockopt(peer, SOL_LOCAL, LOCAL_PEERPID, &request.pid, &length)
+                    let received = request
                     DispatchQueue.main.async {
-                        handler(request) { response in
+                        handler(received) { response in
                             DispatchQueue.global(qos: .userInitiated).async {
                                 defer {
                                     close(peer)

@@ -6,7 +6,7 @@ public struct Problem: Error, CustomStringConvertible {
 }
 
 public enum Phase: String, Codable {
-    case review = "Needs approval"
+    case review = "Needs you"
     case starting = "Starting"
     case working = "Working"
     case waiting = "Waiting for you"
@@ -20,11 +20,13 @@ public enum Phase: String, Codable {
     /// What an agent should do about it.
     public var next: String {
         switch self {
-        case .review, .waiting, .starting: return "Call status. It returns when the user has decided."
+        case .review, .waiting: return "Call status. It returns when the user has decided."
+        case .starting: return "Call status. It returns when the window is ready."
         case .working: return "Call inspect to read the window."
         case .paused: return "The user has paused you. Call status to wait until they resume."
-        case .unavailable: return "The user has to fix this in Alcove. Stop here and tell them."
-        case .completed, .failed, .stopped: return "This Space has ended. Call start if you need another."
+        case .unavailable: return "The user has to fix this in alcove. Stop here and tell them."
+        case .completed, .failed: return "This Space has ended. Call start if you need another."
+        case .stopped: return "This Space was stopped. Do not start another unless the user wants you to carry on. They may have to allow it."
         }
     }
 }
@@ -34,6 +36,12 @@ public struct Mode: Equatable {
     public var title: String { "\(width)×\(height)" }
     public static let all = [(1280, 720), (1600, 900), (1920, 1080), (2560, 1440)].map {
         Mode(width: $0.0, height: $0.1)
+    }
+    /// Space left around the window, so it clears the menu bar.
+    public static let inset = (x: 24, y: 42)
+    /// The smallest screen that holds a window at the size it already has. Many apps cannot shrink.
+    public static func fitting(width: Double, height: Double) -> Mode {
+        all.first { Double($0.width - inset.x * 2) >= width && Double($0.height - inset.y * 2) >= height } ?? all[all.count - 1]
     }
 }
 
@@ -62,21 +70,21 @@ public struct ToolDefinition {
     public static let all = [
         ToolDefinition(
             "start",
-            "Ask the user for a window to work in. Waits for their answer, then returns its contents. Use the name of a running Space to ask to join it.",
+            "Set up a separate screen and open an app on it. Returns the window's contents, and where the screen and window are in case you have your own tools for clicking and typing. Opens alcove and the app if needed, so the user has nothing to do. Use the name of a running Space to join it.",
             "name", "task", "app?"),
         ToolDefinition(
             "inspect", "Read the window as an outline. Items you can act on end with a [ref].", "id?"),
         ToolDefinition("read", "Read the full text of one item that inspect shortened.", "ref", "id?"),
         ToolDefinition(
             "set",
-            "Replace the text in one or more fields. Waits for the user to approve the list. Refs stay valid.",
+            "Replace the text in one or more fields. Refs stay valid. Call inspect if you need a button that only appears afterwards.",
             "fields", "id?"),
         ToolDefinition(
             "press",
-            "Press one control. Waits for the user to approve, then returns the updated window. Older refs stop working.",
+            "Press one control and return the updated window. Older refs stop working.",
             "ref", "id?"),
-        ToolDefinition("snapshot", "Get a PNG of the window, if the user allowed images.", "id?"),
-        ToolDefinition("ask", "Ask the user a question. Waits for the answer.", "question", "id?"),
+        ToolDefinition("snapshot", "Get a PNG of the window.", "id?"),
+        ToolDefinition("ask", "Nudge the user when something is wrong or you need guidance. It appears at the top of their screen. Waits for the answer.", "question", "id?"),
         ToolDefinition(
             "status", "Check on a Space. Waits while the user is deciding. Without an id, lists all of yours.",
             "id?"),
@@ -86,7 +94,7 @@ public struct ToolDefinition {
         "id": "Space id. Leave out if you have only one.",
         "name": "Short name for the job, such as Checkout.",
         "task": "What you will do, in one sentence the user can judge.",
-        "app": "App or window title to suggest, such as Safari.",
+        "app": "App to work in, such as Safari, or part of a window's title. Leave out for an empty screen.",
         "ref": "A ref from the latest inspect, such as 2.7.",
     ]
     public var schema: [String: Any] {
@@ -118,7 +126,7 @@ public struct ToolDefinition {
     }
 }
 
-/// One edit. Presses are separate, so the user sees the filled window before approving one.
+/// One edit. Presses are separate, because a press can change everything else.
 public struct Field: Equatable {
     public static let limit = 12
     public let ref, text: String
@@ -148,6 +156,9 @@ public struct Request: Codable {
     public let client, command: String
     public let label: String?
     public let arguments: [String: String]
+    /// The program that sent it. macOS says so, not the sender, so it is never part of the message.
+    public var pid: pid_t = 0
+    private enum CodingKeys: CodingKey { case client, command, label, arguments }
     public init(_ client: String, _ command: String, _ args: [String: String], label: String? = nil) throws {
         self.client = client
         self.command = command

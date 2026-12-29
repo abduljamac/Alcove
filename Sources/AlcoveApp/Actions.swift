@@ -3,6 +3,7 @@ import AppKit
 
 extension Spaces {
     func process(_ req: Request, send: @escaping (Reply) -> Void) throws {
+        watch(req)
         if req.command == "start" { return try start(req, send) }
         let mine = all.filter { $0.access.owner == req.client || $0.applicant == req.client }
         // The answer may have come after the last call gave up waiting. Pass it on once.
@@ -36,43 +37,31 @@ extension Spaces {
                 guard req.command == "status" else { throw Problem("The user has not let you in yet. Call status.") }
                 return hold(s, req, send)
             }
-            s.pending = nil
-            let answer = Reply("You are no longer asking to join \(s.title).")
-            let held = s.waiters.filter { $0.client == req.client }
-            s.waiters.removeAll { $0.client == req.client }
-            held.forEach { $0.send(answer) }
-            s.transition(.working, "\(req.label ?? "An agent") stopped asking to join")
-            update()
-            return send(answer)
+            return send(withdraw(s, req.client))
         }
         try s.access.require(req.client, command: req.command)
         if req.command == "status" { return hold(s, req, send) }
         if req.command == "finish" {
-            s.dropRequest()
-            if s.phase == .review || s.phase == .waiting || s.setup.autoStop || s.phase == .completed {
-                stop(s, req["summary"], end: .completed)
-            } else {
-                s.transition(.completed, req["summary"])
-                update()
-            }
+            finish(s, req["summary"])
             send(Reply(s.report(), ok: s.phase == .completed))
             return
         }
         guard !s.busy else { throw Problem("Still working on your last call. Call status to wait for it.") }
-        guard let target = s.setup.target, let display = s.displayID else {
-            throw Problem("This Space has no window. Ask the user to assign one.")
-        }
         if s.lifetime.expired(at: Date()) {
             stop(s, "Time limit reached")
             throw Problem("This Space reached its time limit. Call start to ask for another.")
         }
         s.lifetime.lastUse = Date()
-        switch req.command {
-        case "ask":
+        if req.command == "ask" {
             s.pending = .question(req["question"])
             s.transition(.waiting, "Waiting for your answer")
             hold(s, req, send)
-            update()
+            return update()
+        }
+        guard let target = s.setup.target, let display = s.displayID else {
+            throw Problem("This Space is an empty screen. To work in an app, call finish, then start with its name.")
+        }
+        switch req.command {
         case "inspect": inspect(s, target, display, "", send)
         case "read":
             guard let item = s.controls[req["ref"]] else { throw stale(req["ref"], s) }
@@ -85,7 +74,7 @@ extension Spaces {
                     guard s.access.revision == revision else { throw Problem("The Space changed. " + s.phase.next) }
                     guard text.utf8.count <= 200_000 else { throw Problem("That text is too long to read.") }
                     s.controls[req["ref"]]?.seen = true
-                    s.controls[req["ref"]]?.length = text.count
+                    s.controls[req["ref"]]?.text = text
                     send(Reply(text))
                 } catch {
                     s.busy = false
@@ -140,15 +129,25 @@ extension Spaces {
 
     private func start(_ req: Request, _ send: @escaping (Reply) -> Void) throws {
         let name = req["name"].trimmingCharacters(in: .whitespacesAndNewlines)
-        if let s = active.first(where: { $0.title.caseInsensitiveCompare(name) == .orderedSame }) {
+        let named = active.first { $0.title.caseInsensitiveCompare(name) == .orderedSame }
+        // The user may have set up a screen for this already.
+        if let s = named ?? active.first(where: { $0.awaitsAgent && $0.setup.target?.matches(req["app"]) == true }) {
             if s.access.owner == req.client {
                 throw Problem("You already have \(s.title), id \(s.id). " + s.phase.next)
             }
-            guard s.phase == .working, s.setup.target != nil, !s.busy else {
+            if s.awaitsAgent && !stopped.contains(req.client) {
+                s.rebind(req.client, req.label)
+                s.setup.task = req["task"]
+                s.unannounced = true
+                s.transition(.working, "\(s.agent) joined")
+                hold(s, req, send)
+                return update()
+            }
+            guard s.phase == .working, s.setup.target != nil || s.awaitsAgent, !s.busy else {
                 throw Problem("Another Space is called \(s.title). Choose a different name.")
             }
             s.refused.remove(req.client)
-            s.pending = .attach(client: req.client, label: req.label)
+            s.pending = .attach(client: req.client, label: req.label, task: req["task"])
             s.transition(.review, "\(req.label ?? "An agent") asked to join")
             hold(s, req, send)
             update()
@@ -156,8 +155,9 @@ extension Spaces {
         }
         guard active.count < 8 else { throw Problem("All 8 Spaces are in use. Ask the user to stop one.") }
         let s = Space(Setup(name: name, task: req["task"]), owner: req.client, label: req.label)
-        s.hint = req["app"]
+        s.hint = req["app"].trimmingCharacters(in: .whitespacesAndNewlines)
         insert(s)
+        if stopped.contains(req.client) { askAgain(s) } else { open(s) }
         hold(s, req, send)
         update()
     }
@@ -169,25 +169,34 @@ extension Spaces {
     }
 
     func inspect(
-        _ s: Space, _ target: WindowTarget, _ display: CGDirectDisplayID, _ intro: String,
+        _ s: Space, _ target: WindowTarget, _ display: CGDirectDisplayID, _ intro: String, ok: Bool = true,
         _ send: @escaping (Reply) -> Void
     ) {
         let revision = s.access.revision
         s.busy = true
+        s.owes = false
         s.controls.removeAll()
         s.round += 1
         let round = s.round
         Task {
             do {
-                let (text, items) = try await target.run { try target.inspect(display, round: round) }
+                func plain(_ text: String) -> String { text.replacingOccurrences(of: "[\(round).", with: "[") }
+                var (text, items) = try await target.run { try target.inspect(display, round: round) }
+                // After a press, a slow app can still look the same. It may also stay the same, so do not wait long.
+                for pause in [250, 500] where !intro.isEmpty && ok && plain(text) == s.outline {
+                    try await Task.sleep(nanoseconds: UInt64(pause) * 1_000_000)
+                    guard s.access.revision == revision else { break }
+                    (text, items) = try await target.run { try target.inspect(display, round: round) }
+                }
                 s.busy = false
                 guard s.access.revision == revision else { throw Problem("The Space changed. " + s.phase.next) }
                 s.controls = items
-                send(Reply(intro + text))
+                s.outline = plain(text)
+                send(Reply(intro + text, ok: ok))
             } catch {
                 s.busy = false
                 // After a press the action still happened, even if the window closed because of it.
-                send(intro.isEmpty ? .error(String(describing: error)) : Reply(intro + String(describing: error)))
+                send(intro.isEmpty ? .error(String(describing: error)) : Reply(intro + String(describing: error), ok: ok))
             }
             update()
         }
@@ -202,7 +211,7 @@ extension Spaces {
         DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(LocalChannel.patience)) { [weak s] in
             guard let s, let i = s.waiters.firstIndex(where: { $0.id == waiter.id }) else { return }
             s.waiters.remove(at: i)
-            waiter.send(Reply(s.report("Still waiting. Do not repeat the request.")))
+            waiter.send(Reply(s.report(s.stillWaiting)))
         }
     }
 
@@ -224,17 +233,19 @@ extension Spaces {
         let ready = s.waiters.filter { s.phase != .paused || $0.command != "status" }
         guard !ready.isEmpty else { return }
         s.waiters.removeAll { waiter in ready.contains { $0.id == waiter.id } }
+        let ok = !s.failed && ![.unavailable, .failed].contains(s.phase)
+        s.failed = false
         for waiter in ready {
-            // A press clears the refs. If they are still here, the user said no and nothing changed.
-            let news = waiter.command == "start" || (waiter.command == "press" && s.controls.isEmpty)
-            if news, s.phase == .working, !s.busy, let target = s.setup.target, let display = s.displayID {
-                inspect(
-                    s, target, display,
-                    s.report(next: "Use the refs below with set and press. Call finish when done.") + "\n\n",
-                    waiter.send)
+            let facts = waiter.command == "press" ? "" : s.facts
+            // Whoever asks next gets the window, even if the call that led to it gave up waiting.
+            if s.owes, s.phase == .working, !s.busy, let target = s.setup.target, let display = s.displayID {
+                let next = "Use the refs below with set and press, or your own tools. Call finish when done."
+                inspect(s, target, display, s.report(next: next) + facts + "\n\n", ok: ok, waiter.send)
             } else {
-                let ok = s.phase != .unavailable && (s.phase != .paused || waiter.command == "status")
-                waiter.send(Reply(s.report(), ok: ok))
+                waiter.send(
+                    Reply(
+                        s.report() + (["start", "status"].contains(waiter.command) ? facts : ""),
+                        ok: ok && (![.paused, .stopped].contains(s.phase) || waiter.command == "status")))
             }
         }
     }

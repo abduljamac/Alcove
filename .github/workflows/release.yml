@@ -1,4 +1,4 @@
-# Push a tag such as v0.2.0 to publish the zip that install.sh downloads.
+# Push a tag such as v0.3.0 to publish the zip that install.sh downloads.
 # The notes come from the section of CHANGELOG.md with the same version.
 name: Release
 on:
@@ -22,21 +22,41 @@ jobs:
           ## Install or update
 
           ```sh
-          curl -fsSL https://raw.githubusercontent.com/abduljamac/Alcove/main/install.sh | bash
+          curl -fsSL https://raw.githubusercontent.com/abduljamac/alcove/main/install.sh | bash
           ```
 
-          Then connect Claude Code, or see the [README](https://github.com/abduljamac/Alcove#connect-your-agent) for other agents:
+          Then connect Claude Code, or see the [README](https://github.com/abduljamac/alcove#connect-your-agent) for other agents:
 
           ```sh
-          claude mcp add alcove -- "$HOME/Applications/Alcove.app/Contents/MacOS/alcove" mcp
+          claude mcp add alcove -- "$HOME/Applications/alcove.app/Contents/MacOS/alcove" mcp
           ```
           END
       - run: make test
+      # One certificate for every release lets alcove update itself and keep its permissions. Scripts/signing.sh
+      # makes it. Without it macOS would take every update for a new app, so there is no release.
+      - name: Load the signing certificate
+        run: |
+          [ -n "$CERTIFICATE" ] || { echo "Run Scripts/signing.sh once, then run this again." >&2; exit 1; }
+          keychain="$RUNNER_TEMP/alcove.keychain-db"
+          base64 -d <<< "$CERTIFICATE" > "$RUNNER_TEMP/alcove.p12"
+          security create-keychain -p "$PASSWORD" "$keychain"
+          # Otherwise it locks again after five minutes, and a universal build can take longer.
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p "$PASSWORD" "$keychain"
+          security import "$RUNNER_TEMP/alcove.p12" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$PASSWORD" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          identity="$(security find-identity -p codesigning "$keychain" | awk '/1\)/ {print $2; exit}')"
+          [ -n "$identity" ] || { echo "The signing certificate could not be read." >&2; exit 1; }
+          echo "SIGN=$identity" >> "$GITHUB_ENV"
+        env:
+          CERTIFICATE: ${{ secrets.SIGNING_CERTIFICATE }}
+          PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
       - run: make dist VERSION="${GITHUB_REF_NAME#v}"
       # A tag with a dash, such as v0.3.0-beta.1, never becomes the latest release that install.sh fetches.
       - run: |
-          gh release create "$GITHUB_REF_NAME" .build/Alcove.zip .build/Alcove.zip.sha256 --verify-tag \
-            --title "Alcove ${GITHUB_REF_NAME#v}" --notes-file notes.md \
+          gh release create "$GITHUB_REF_NAME" .build/alcove.zip .build/alcove.zip.sha256 --verify-tag \
+            --title "alcove ${GITHUB_REF_NAME#v}" --notes-file notes.md \
             $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)
         env:
           GH_TOKEN: ${{ github.token }}

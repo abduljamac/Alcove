@@ -52,14 +52,15 @@ import AppKit
             popup.controlSize = .large
             popup.font = font(14)
         }
-        mode.addItems(withTitles: Mode.all.map(\.title))
+        mode.addItems(withTitles: ["Fit the window"] + Mode.all.map(\.title))
         scale.addItems(withTitles: ["1×  ·  Low memory", "2×  ·  Retina"])
-        idle.addItems(withTitles: ["15 minutes", "30 minutes", "1 hour", "Never"])
+        idle.addItems(withTitles: ["30 minutes", "1 hour", "2 hours", "Never"])
         maximum.addItems(withTitles: ["1 hour", "2 hours", "4 hours", "Never"])
-        idle.selectItem(at: 1)
-        maximum.selectItem(at: 1)
-        confirm.state = .on
-        finish.state = .on
+        idle.selectItem(at: 2)
+        maximum.selectItem(at: 3)
+        confirm.state = setup.confirm ? .on : .off
+        snapshots.state = setup.snapshots ? .on : .off
+        finish.state = setup.autoStop ? .on : .off
         warning.textColor = .coral
         warning.font = font(12)
     }
@@ -145,19 +146,19 @@ import AppKit
             warning.stringValue = "Choose a window for this agent."
             return
         }
-        guard confirm.state == .on || CGPreflightScreenCaptureAccess() else {
-            warning.stringValue = "Allow Screen Recording first, so you can watch an agent that does not ask."
-            return
-        }
         let typed = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         setup.name = typed.isEmpty ? spaces.freeName(for: setup.target) : typed
         setup.task = task.stringValue
-        setup.mode = Mode.all[mode.indexOfSelectedItem]
+        if mode.indexOfSelectedItem > 0 {
+            setup.mode = Mode.all[mode.indexOfSelectedItem - 1]
+        } else if let size = setup.target?.size {
+            setup.mode = .fitting(width: size.width, height: size.height)
+        }
         setup.scale = scale.indexOfSelectedItem + 1
         setup.confirm = confirm.state == .on
         setup.snapshots = snapshots.state == .on
         setup.autoStop = finish.state == .on
-        setup.idle = [15, 30, 60, 0][idle.indexOfSelectedItem]
+        setup.idle = [30, 60, 120, 0][idle.indexOfSelectedItem]
         setup.maximum = [60, 120, 240, 0][maximum.indexOfSelectedItem]
         do {
             try spaces.create(setup, requested: request)

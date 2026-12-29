@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1120 280" width="1120" height="280" role="img" aria-labelledby="title desc">
-  <title id="title">Alcove</title>
+  <title id="title">alcove</title>
   <desc id="desc">Give your agent a screen of its own. A mint light inside the arch marks a working Space.</desc>
   <defs>
     <linearGradient id="bg" x2="1" y2=".25"><stop stop-color="#09090a"/><stop offset="1" stop-color="#141719"/></linearGradient>
@@ -23,7 +23,7 @@
       <path d="M60.555 .036c.65-.02 1.302-.032 1.954-.036 16.251 .055 31.812 6.579 43.246 18.132 8.383 8.422 14.192 19.061 16.742 30.668 1.719 7.568 1.479 15.52 1.457 23.241l-.033 19.991 .039 75.963-60.352 .005-63.477-.01c-.288-23.421-.009-47.408-.02-70.877l-.01-23.881c-.002-8.049-.321-16.031 1.38-23.946 2.235-10.757 7.305-20.721 14.686-28.86 11.991-13.277 26.745-19.525 44.388-20.39zM57.568 15.301c13.199-1.911 28.52 4.441 37.774 13.741 6.201 6.216 10.514 14.062 12.437 22.631 1.618 7.004 1.271 13.141 1.25 20.251l-.02 17.435 .006 63.617c-13.712 .172-27.718 .029-41.451 .023l-52.473-.021-.023-63.349-.026-18.742c-.006-5.774-.245-11.443 .825-17.138 1.376-7.599 4.622-14.737 9.445-20.769 8.253-10.265 19.2-16.242 32.256-17.679z" fill-rule="evenodd" fill="#f3efe7"/><circle transform="translate(48.0042 111.8637)" cx="14.049" cy="14.049" r="14.049" fill="#6ee7c8"/>
     </g>
     <g font-family="-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif">
-      <text x="152" y="136" font-size="85" font-weight="600" letter-spacing="-4" fill="#f3efe7">Alcove</text>
+      <text x="152" y="136" font-size="85" font-weight="600" letter-spacing="-4" fill="#f3efe7">alcove</text>
       <text x="68" y="204" font-size="25" fill="#d5d1c9">Give your agent a screen of its own.</text>
       <rect x="809" y="156" width="253" height="51" rx="16" fill="#050505" stroke="#303036"/>
       <text x="829" y="188" font-size="17" font-weight="600" fill="#f3efe7">Checkout</text>

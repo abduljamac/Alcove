@@ -1,5 +1,6 @@
 import ApplicationServices
 import XCTest
+import os
 
 @testable import AlcoveApp
 @testable import AlcoveKit
@@ -20,8 +21,9 @@ final class IntegrationTests: XCTestCase {
 
     @MainActor func testAgentWaitsForReview() throws {
         let store = Spaces()
+        store.trusted = { false }
         var replies = [Reply]()
-        try call(store, "a", "start", ["name": "Drafts", "task": "Review"]) { replies.append($0) }
+        try call(store, "a", "start", ["name": "Drafts", "task": "Review", "app": "Notes"]) { replies.append($0) }
         let s = try XCTUnwrap(store.active.first)
         XCTAssertNil(s.displayID)
         XCTAssertEqual(s.phase, .review)
@@ -133,12 +135,31 @@ final class IntegrationTests: XCTestCase {
         }
     }
 
-    @MainActor func testAnAgentThatDoesNotAskMustBeVisible() {
-        let s = working(Spaces(), owner: "a")
-        XCTAssertFalse(s.mustBeWatched(false), "Every change needs approval, so a picture is optional")
-        s.setup.confirm = false
-        XCTAssertTrue(s.mustBeWatched(false))
-        XCTAssertFalse(s.mustBeWatched(true))
+    @MainActor func testTheUserCanStepInWhileARequestWaits() throws {
+        let fixture = try Fixture()
+        let store = Spaces()
+        let s = working(store, owner: "a")
+        s.setup.target = fixture.target
+        s.display = try fixture.display()
+        var replies = [Reply]()
+        s.pending = .question("Which one?")
+        s.transition(.waiting, "Waiting for your answer")
+        s.waiters.append(Waiter(client: "a", command: "ask") { replies.append($0) })
+        store.takeControl(s)
+        XCTAssertEqual(s.phase, .paused)
+        XCTAssertTrue(s.helping)
+        XCTAssertNil(s.pending)
+        XCTAssertEqual(replies.map(\.ok), [false])
+    }
+
+    @MainActor func testFailedStepsAreErrorsOnce() throws {
+        let store = Spaces()
+        let s = working(store, owner: "a")
+        s.failed = true
+        s.note("Step 1, “Send”: The app refused the press.")
+        var replies = [Reply]()
+        for _ in 0..<2 { try call(store, "a", "status") { replies.append($0) } }
+        XCTAssertEqual(replies.map(\.ok), [false, true])
     }
 
     @MainActor func testTakeoverTellsTheFirstAgent() throws {
@@ -177,7 +198,7 @@ final class IntegrationTests: XCTestCase {
     @MainActor func testRequestsReadAsOneList() {
         let node = AXUIElementCreateSystemWide()
         let email = Control(node: node, role: "AXTextField", label: "Email", canSet: true)
-        let notes = Control(node: node, role: "AXTextArea", label: "", canSet: true, length: 9)
+        let notes = Control(node: node, role: "AXTextArea", label: "", canSet: true, text: "Some text")
         let send = Control(node: node, role: "AXButton", label: "Send", canPress: true)
         let s = working(Spaces(), owner: "a")
         s.pending = .act([
@@ -223,6 +244,59 @@ final class IntegrationTests: XCTestCase {
         XCTAssertThrowsError(try channel.read(client, limit: 2))
     }
 
+    func testEachConnectionProblemHasItsOwnMessage() throws {
+        XCTAssertTrue(LocalChannel.unreachable(ENOENT) is NotRunning)
+        XCTAssertTrue(LocalChannel.unreachable(ECONNREFUSED) is NotRunning)
+        let denied = String(describing: LocalChannel.unreachable(EPERM))
+        XCTAssertTrue(denied.contains("not allowed"))
+        XCTAssertFalse(denied.contains("not running"))
+        let uuid = UUID()
+        let folder = "/tmp/alcove-\(getuid())-\(uuid.uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        XCTAssertThrowsError(try LocalChannel(testID: uuid).call(Request("t", "status", [:]))) {
+            XCTAssertTrue($0 is NotRunning)
+        }
+        XCTAssertEqual(mkdir(folder, 0o755), 0)
+        chmod(folder, 0o755)
+        XCTAssertThrowsError(try LocalChannel(testID: uuid).call(Request("t", "status", [:]))) {
+            XCTAssertTrue(String(describing: $0).contains("not private"))
+        }
+    }
+
+    func testStartOpensAlcoveAndAsksOnce() throws {
+        let uuid = UUID()
+        let channel = LocalChannel(testID: uuid)
+        defer { try? FileManager.default.removeItem(atPath: "/tmp/alcove-\(getuid())-\(uuid.uuidString)") }
+        var listener: DispatchSourceRead?
+        defer { listener?.cancel() }
+        let seen = OSAllocatedUnfairLock(initialState: 0)
+        func open() -> Bool {
+            listener = try? channel.listen { _, send in
+                seen.withLock { $0 += 1 }
+                send(Reply("ready"))
+            }
+            return listener != nil
+        }
+        // Only a request for a window is a reason to open an app.
+        XCTAssertThrowsError(try channel.call(Request("t", "status", [:]), opening: open))
+        XCTAssertNil(listener)
+        XCTAssertThrowsError(
+            try channel.call(Request("t", "start", ["name": "a", "task": "b"]), opening: { true }, patience: 0.3))
+        let done = expectation(description: "Answered")
+        let made = open()
+        listener?.cancel()
+        try XCTSkipUnless(made, "This sandbox forbids binding Unix sockets")
+        RunLoop.main.run(until: Date() + 0.1)
+        let request = try Request("t", "start", ["name": "a", "task": "b"])
+        DispatchQueue.global().async {
+            defer { done.fulfill() }
+            let reply = try? channel.call(request, opening: { DispatchQueue.main.sync { open() } })
+            XCTAssertEqual(reply?.text, "ready")
+        }
+        wait(for: [done], timeout: 12)
+        XCTAssertEqual(seen.withLock { $0 }, 1)
+    }
+
     func testSocketRoundTrip() throws {
         let uuid = UUID()
         let channel = LocalChannel(testID: uuid)
@@ -231,6 +305,7 @@ final class IntegrationTests: XCTestCase {
         let listener: DispatchSourceRead
         do {
             listener = try channel.listen { req, send in
+                XCTAssertEqual(req.pid, getpid(), "macOS says who is calling")
                 send(Reply(req.command, png: Data(repeating: 0xab, count: 200000)))
             }
         } catch let error as POSIXError where error.code == .EPERM {

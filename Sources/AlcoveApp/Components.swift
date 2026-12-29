@@ -190,7 +190,7 @@ enum Brand {
         {
             return mark
         }
-        return NSImage(systemSymbolName: "door.left.hand.closed", accessibilityDescription: "Alcove")!
+        return NSImage(systemSymbolName: "door.left.hand.closed", accessibilityDescription: "alcove")!
     }()
     static func menuIcon(attention: Bool) -> NSImage {
         let image = NSImage(size: NSSize(width: 20, height: 18), flipped: false) { _ in

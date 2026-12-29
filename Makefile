@@ -3,8 +3,10 @@ empty :=
 space := $(empty) $(empty)
 SWIFT_FLAGS ?=
 VERSION ?=
+# A certificate gives every build one identity, so macOS keeps alcove's permissions. "-" signs without one.
+SIGN ?= -
 BUILD = swift build -c release -debug-info-format none $(SWIFT_FLAGS)
-APP = .build/Alcove.app
+APP = .build/alcove.app
 CONTENTS = $(APP)/Contents
 .PHONY: app run install dist test benchmark mcp-config
 
@@ -16,9 +18,9 @@ app:
 	$(if $(VERSION),plutil -replace CFBundleVersion -string "$(firstword $(subst -, ,$(VERSION)))" $(CONTENTS)/Info.plist)
 	cp Assets/Mark.svg $(CONTENTS)/Resources/
 	bin="$$($(BUILD) --show-bin-path)" && cp "$$bin"/{AlcoveApp,alcove} $(CONTENTS)/MacOS/
-	sips -s format icns Assets/AppIcon.png --out $(CONTENTS)/Resources/Alcove.icns >/dev/null
-	codesign --force --sign - $(CONTENTS)/MacOS/alcove
-	codesign --force --sign - $(APP)
+	sips -s format icns Assets/AppIcon.png --out $(CONTENTS)/Resources/alcove.icns >/dev/null
+	codesign --force --sign "$(SIGN)" $(CONTENTS)/MacOS/alcove
+	codesign --force --sign "$(SIGN)" $(APP)
 	codesign --verify --strict $(APP)
 
 run: app
@@ -27,7 +29,7 @@ run: app
 # Universal build, zipped with a checksum for install.sh.
 dist:
 	$(MAKE) app SWIFT_FLAGS="--arch arm64 --arch x86_64"
-	cd .build && ditto -ck --keepParent Alcove.app Alcove.zip && shasum -a 256 Alcove.zip > Alcove.zip.sha256
+	cd .build && ditto -ck --keepParent alcove.app alcove.zip && shasum -a 256 alcove.zip > alcove.zip.sha256
 
 # Build from source and install it the way a release installs.
 install: dist
@@ -40,7 +42,7 @@ benchmark: app
 	python3 Scripts/benchmark.py $(CONTENTS)/MacOS/alcove
 
 mcp-config:
-	@helper="$$HOME/Applications/Alcove.app/Contents/MacOS/alcove"; \
+	@helper="$$HOME/Applications/alcove.app/Contents/MacOS/alcove"; \
 	if [ ! -x "$$helper" ]; then helper="$(CURDIR)/$(CONTENTS)/MacOS/alcove"; fi; \
-	if [ ! -x "$$helper" ]; then echo "Build or install Alcove first." >&2; exit 1; fi; \
+	if [ ! -x "$$helper" ]; then echo "Build or install alcove first." >&2; exit 1; fi; \
 	"$$helper" config

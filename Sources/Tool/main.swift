@@ -40,6 +40,23 @@ enum CLI {
     }
 }
 
+/// Opens the copy of alcove this tool came with, behind whatever the user is doing.
+func openAlcove() -> Bool {
+    guard let tool = Bundle.main.executableURL?.resolvingSymlinksInPath() else { return false }
+    let app = tool.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    guard app.pathExtension == "app" else { return false }
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    task.arguments = ["-g", app.path]
+    // Stdout belongs to MCP.
+    task.standardOutput = FileHandle.nullDevice
+    task.standardError = FileHandle.nullDevice
+    guard (try? task.run()) != nil else { return false }
+    task.waitUntilExit()
+    return task.terminationStatus == 0
+}
+func reach(_ request: Request) throws -> Reply { try LocalChannel.shared.call(request, opening: openAlcove) }
+
 let args = Array(CommandLine.arguments.dropFirst())
 let usage = """
     Usage: alcove mcp      Serve MCP over stdio
@@ -49,12 +66,14 @@ let usage = """
         "  alcove " + ([tool.name] + CLI.usage(tool)).joined(separator: " ") + "\n    " + tool.help
     }.joined(separator: "\n") + "\nSnapshot writes raw PNG to stdout. Redirect it to a file.\n"
 if args == ["mcp"] {
-    let mcp = MCP()
+    let mcp = MCP(run: reach)
+    // alcove notices when this ends, however it ends, and gives the windows back.
+    signal(SIGPIPE, SIG_IGN)
     while let line = readLine() {
         autoreleasepool {
             if var reply = mcp.respond(Data(line.utf8)) {
                 reply.append(10)
-                FileHandle.standardOutput.write(reply)
+                try? FileHandle.standardOutput.write(contentsOf: reply)
             }
         }
     }
@@ -71,7 +90,7 @@ if args == ["mcp"] {
         guard let tool = ToolDefinition.all.first(where: { $0.name == args[0] }) else { throw Problem(usage) }
         let name = ProcessInfo.processInfo.environment["ALCOVE_CLIENT"] ?? "local"
         let request = try Request("cli-" + name, tool.name, CLI.parse(tool, Array(args.dropFirst())), label: name)
-        let result = try LocalChannel.shared.call(request)
+        let result = try reach(request)
         if !result.ok { throw Problem(result.text) }
         if let bytes = result.png {
             guard isatty(STDOUT_FILENO) == 0 else { throw Problem("Use alcove snapshot > window.png") }

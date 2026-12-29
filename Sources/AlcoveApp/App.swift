@@ -4,6 +4,8 @@ import Carbon.HIToolbox
 
 @MainActor final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSSearchFieldDelegate {
     let spaces = Spaces()
+    let updater = Updater()
+    private var started = Date()
     let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 1190, height: 775),
         styleMask: [.titled, .resizable, .closable, .miniaturizable, .fullSizeContentView],
@@ -47,7 +49,7 @@ import Carbon.HIToolbox
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         WindowTarget.limitWaiting()
-        window.title = "Alcove"
+        window.title = "alcove"
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 900, height: 620)
         window.titleVisibility = .hidden
@@ -63,6 +65,14 @@ import Carbon.HIToolbox
         search.delegate = self
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         spaces.changed = { [weak self] in self?.render() }
+        updater.changed = { [weak self] in self?.refreshMenu() }
+        updater.idle = { [weak self] in
+            // Without Accessibility the window opens at launch, so that is not a moment to restart unasked.
+            guard let self, spaces.active.isEmpty, !window.isVisible, !window.isMiniaturized, !expanded, permitted[0]
+            else { return false }
+            // What an agent left behind is only in memory, so give the user time to read it.
+            return spaces.all.allSatisfy { Date().timeIntervalSince($0.log.first?.0 ?? .distantPast) > 60 * 60 }
+        }
         spaces.listen()
         menus()
         registerHotkeys()
@@ -127,10 +137,13 @@ import Carbon.HIToolbox
             self, selector: #selector(refreshIslandPosition),
             name: NSWorkspace.activeSpaceDidChangeNotification,
             object: nil)
-        // Alcove lives in the notch and menu bar. The window appears when there is something to set up.
+        // alcove lives in the notch and menu bar. The window appears when there is something to set up.
+        // An agent can open alcove, so a missing picture is no reason to interrupt.
         let known = UserDefaults.standard.bool(forKey: "Launched")
         UserDefaults.standard.set(true, forKey: "Launched")
-        if known && permitted.allSatisfy({ $0 }) { render() } else { showWindow() }
+        if known && permitted[0] { render() } else { showWindow() }
+        updater.begin()
+        started = Date()
     }
     /// Accessibility, then Screen Recording.
     var permitted: [Bool] { [AXIsProcessTrusted(), CGPreflightScreenCaptureAccess()] }
@@ -143,13 +156,16 @@ import Carbon.HIToolbox
         island?.hide()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         spaces.shutdown()
+        updater.changed = {}
+        updater.drop()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         for ref in hotKeys { UnregisterEventHotKey(ref) }
         if let hotHandler { RemoveEventHandler(hotHandler) }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showWindow()
+        // An agent that called while alcove was starting also asked macOS to open it. That is not the user.
+        if Date().timeIntervalSince(started) > 2 { showWindow() }
         return true
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -288,16 +304,16 @@ import Carbon.HIToolbox
             warning.addButton(withTitle: "Cancel")
             warning.beginSheetModal(for: window) { [weak self] value in
                 if value != .alertThirdButtonReturn {
-                    self?.spaces.stop(s, force: value == .alertSecondButtonReturn)
+                    self?.spaces.stopByUser(s, force: value == .alertSecondButtonReturn)
                 }
             }
         } else {
-            spaces.stop(s)
+            spaces.stopByUser(s)
         }
     }
     private func menus() {
         let bar = NSMenu()
-        let file = NSMenu(title: "Alcove")
+        let file = NSMenu(title: "alcove")
         file.addItem(MenuAction("New Space…", "n") { [weak self] in self?.newSpace() })
         file.addItem(MenuAction("All Spaces", "o") { [weak self] in self?.open() })
         file.addItem(
@@ -310,7 +326,7 @@ import Carbon.HIToolbox
         file.addItem(
             withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         file.addItem(
-            withTitle: "Quit Alcove", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+            withTitle: "Quit alcove", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let first = NSMenuItem()
         bar.addItem(first)
         first.submenu = file
@@ -330,8 +346,8 @@ import Carbon.HIToolbox
         let menu = NSMenu()
         let attention = spaces.active.contains { $0.pending != nil || $0.phase == .unavailable }
         statusItem.button?.image = Brand.menuIcon(attention: attention)
-        statusItem.button?.toolTip = "Alcove  ·  \(spaces.active.count) Spaces"
-        menu.addItem(withTitle: "Alcove   /   This Mac", action: nil, keyEquivalent: "")
+        statusItem.button?.toolTip = "alcove  ·  \(spaces.active.count) Spaces"
+        menu.addItem(withTitle: "alcove   /   This Mac", action: nil, keyEquivalent: "")
         for s in spaces.active {
             menu.addItem(MenuAction("\(s.title)    \(s.phase.badge)") { [weak self] in self?.open(s) })
         }
@@ -355,11 +371,39 @@ import Carbon.HIToolbox
                 for s in spaces.active where s.access.owner != nil { spaces.pause(s) }
             })
         menu.addItem(MenuAction("Resource use…") { [weak self] in self?.resourceUse() })
-        menu.addItem(MenuAction("Open Alcove", "o") { [weak self] in self?.open() })
+        menu.addItem(
+            MenuAction(updater.ready.map { "Update to \($0.version)…" } ?? "Check for Updates…") { [weak self] in
+                self?.update()
+            })
+        menu.addItem(MenuAction("Open alcove", "o") { [weak self] in self?.open() })
         menu.addItem(.separator())
         menu.addItem(
-            withTitle: "Quit Alcove", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+            withTitle: "Quit alcove", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
+    }
+    private func update() {
+        Task {
+            let said =
+                if let ready = updater.ready { "alcove \(ready.version) is ready." } else { await updater.check() }
+            let alert = NSAlert()
+            alert.messageText = said
+            if updater.ready != nil {
+                alert.informativeText =
+                    "alcove closes and opens again."
+                    + (spaces.active.isEmpty ? "" : " Running Spaces end, and their windows come back.")
+                    + " If you wait, it does this by itself when no Space is in use."
+                alert.addButton(withTitle: "Update Now")
+                alert.addButton(withTitle: "Later")
+            }
+            NSApp.activate()
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            do { try updater.install() } catch {
+                let failed = NSAlert()
+                failed.messageText = "alcove could not be updated."
+                failed.informativeText = (error as? Problem)?.description ?? error.localizedDescription
+                failed.runModal()
+            }
+        }
     }
     // Snapshot on demand. There is no diagnostics timer or per-frame counter.
     private func resourceUse() {
@@ -378,7 +422,7 @@ import Carbon.HIToolbox
             space.preview.streamLabel.map { space.title + "   " + $0 }
         }
         let alert = NSAlert()
-        alert.messageText = "Alcove   ·   " + memory
+        alert.messageText = "alcove   ·   " + memory
         alert.informativeText =
             ([
                 "App memory footprint excludes other apps, agents and WindowServer.",

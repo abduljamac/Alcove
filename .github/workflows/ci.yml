@@ -22,6 +22,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: bash -n install.sh
       - run: make dist
-      - run: lipo .build/Alcove.app/Contents/MacOS/AlcoveApp -verify_arch arm64 x86_64
+      - run: lipo .build/alcove.app/Contents/MacOS/AlcoveApp -verify_arch arm64 x86_64
       - name: Install the zip the way a user would
         run: ALCOVE_RELEASE_URL="file://$PWD/.build" ALCOVE_DEST="$RUNNER_TEMP/apps" ALCOVE_NO_OPEN=1 ./install.sh

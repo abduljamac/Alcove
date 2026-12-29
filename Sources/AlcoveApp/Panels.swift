@@ -89,14 +89,19 @@ extension App {
         for s in spaces.all where announced[s.id] != s.access.revision {
             let news =
                 [.review, .waiting].contains(s.phase)
-                ? s.pending != nil : [.completed, .failed, .unavailable].contains(s.phase)
+                ? s.pending != nil
+                : [.completed, .failed, .unavailable].contains(s.phase) || (s.phase == .working && s.unannounced)
             guard news else { continue }
             if expanded {
                 // Seen if it is the one on screen. Anything else drops down once the panel closes.
-                if !composing && current === s { announced[s.id] = s.access.revision }
+                if !composing && current === s {
+                    announced[s.id] = s.access.revision
+                    s.unannounced = false
+                }
                 continue
             }
             announced[s.id] = s.access.revision
+            s.unannounced = false
             peek = s
             let revision = s.access.revision
             NSAccessibility.post(
@@ -258,14 +263,13 @@ extension App {
                 ?? "It moves to a virtual screen, and comes back when the Space stops."
         passage(p, about, left, top + 25, span, foot - 38 - top - 25, picker.problem.isEmpty ? .stone : .coral)
         let options = p.button(
-            (span < 230 ? "" : "Asks before every change  ·  ") + "Options…", left, foot - 32, span, 24, .clear, .stone) {
+            "Options…", left, foot - 32, span, 24, .clear, .stone) {
             [weak self, weak picker] in
             let chosen = picker?.target
             self?.dismissIsland()
             self?.newSpace(request, chosen: chosen)
         }
         options.alignment = .left
-        options.setAccessibilityLabel("Asks before every change. Options")
 
         let half = (span - 8) / 2
         if picker.picked == nil {
@@ -285,6 +289,7 @@ extension App {
         guard picker.picked != nil else { return }
         var setup = picker.request?.setup ?? Setup()
         setup.target = picker.target
+        if let size = picker.target?.size { setup.mode = .fitting(width: size.width, height: size.height) }
         if picker.request == nil { setup.name = spaces.freeName(for: setup.target) }
         do {
             try spaces.create(setup, requested: picker.request)
@@ -403,14 +408,14 @@ extension App {
         let x = switcher(p, s, active, layout)
         icon(p, "plus", "New Space", x, line) { [weak self] in self?.compose() }
         var right = w - 42
-        icon(p, "macwindow", "Open in Alcove", right, line) { [weak self] in self?.open(s) }
+        icon(p, "macwindow", "Open in alcove", right, line) { [weak self] in self?.open(s) }
         if s.display != nil {
             right -= 30
             icon(p, "pip.enter", "Keep watching in picture in picture  ·  ⌥P", right, line) { [weak self] in
                 self?.showPiP(s)
             }
         }
-        if s.display != nil, s.phase == .working || s.phase == .paused {
+        if s.display != nil, s.canPause || s.phase == .paused {
             right -= 30
             let paused = s.phase == .paused
             icon(p, paused ? "play.fill" : "pause.fill", paused ? "Resume agent" : "Pause agent", right, line) {
@@ -432,7 +437,7 @@ extension App {
             if s.preview.problem != nil && !CGPreflightScreenCaptureAccess() {
                 // The agent carries on. Only the picture is missing.
                 blank.text(
-                    "Allow Screen Recording to watch. Alcove may need to reopen.", 16,
+                    "Allow Screen Recording to watch. alcove may need to reopen.", 16,
                     screen.height / 2 - 62, screen.width - 32, 12.5, .stone, center: true, lines: 3)
                 blank.button("Allow preview", (screen.width - 130) / 2, screen.height / 2 + 6, 130, 30, .raised, .amber)
                 { privacy(true) }
@@ -487,7 +492,7 @@ extension App {
             p.button("Reply", left + span - 70, foot - 20, 70, 52, .mint, .night, send)
             reply = field
         case .start: break
-        case .attach, .act:
+        case .again, .attach, .act:
             let revision = s.access.revision
             let offer: (Pane) -> Void = { [weak self] p in
                 self?.armed(p, "Approve", left, foot, half) { self?.resolve(s, revision, allow: true) }
@@ -514,11 +519,17 @@ extension App {
                 }
             } else if s.phase == .paused && s.setup.target != nil && !AXIsProcessTrusted() {
                 p.button("Allow Accessibility", left, foot, span, 32, .warm, .night) { privacy(false) }
-            } else if s.phase == .paused && s.mustBeWatched() {
-                p.button("Allow Screen Recording", left, foot, span, 32, .warm, .night) { privacy(true) }
             } else if s.phase == .paused {
-                let title = s.helping ? "Hand back to the agent" : "Resume agent"
-                p.button(title, left, foot, span, 32, .mint, .night) { [weak self] in self?.togglePause(s) }
+                let alone = s.helping || s.setup.target == nil
+                let title = s.helping ? "Hand back to the agent" : alone ? "Resume agent" : "Resume"
+                p.button(title, left, foot, alone ? span : half, 32, .mint, .night) { [weak self] in
+                    self?.togglePause(s)
+                }
+                if !alone {
+                    p.button("Take control", left + half + 8, foot, half, 32) { [weak self] in
+                        self?.spaces.takeControl(s)
+                    }
+                }
             } else if s.phase == .working && s.setup.target != nil {
                 p.button("Take control", left, foot, span, 32) { [weak self] in self?.spaces.takeControl(s) }
             }
@@ -604,8 +615,8 @@ extension App {
         p.put(monitor(s, "pip"), 1, 1, p.w - 2, height)
         p.chip(s.phase.badge, 12, 12, 122, s.phase.color)
         p.button("↗", p.w - 109, 10, 29, 29, .panel, .warm) { [weak self] in self?.open(s) }.toolTip =
-            "Open in Alcove"
-        if s.phase == .working || s.phase == .paused {
+            "Open in alcove"
+        if s.canPause || s.phase == .paused {
             p.button(s.phase == .paused ? "▶" : "Ⅱ", p.w - 74, 10, 29, 29, .panel, .warm) { [weak self] in
                 self?.togglePause(s)
             }
@@ -614,7 +625,8 @@ extension App {
             "Close preview"
         if s.pending != nil || s.preview.problem != nil {
             let mask = p.box(10, 48, p.w - 20, height - 58, .night.withAlphaComponent(0.90), 12, nil)
-            mask.text(s.requestText, 14, 13, mask.w - 28, 13, .warm, .medium, center: true, lines: 3)
+            let words = s.pending == nil ? s.preview.problem ?? s.requestText : s.requestText
+            mask.text(words, 14, 13, mask.w - 28, 13, .warm, .medium, center: true, lines: 3)
             if s.pending != nil {
                 mask.button("Review", mask.w / 2 - 55, mask.h - 45, 110, 33, .mint, .night) { [weak self] in
                     self?.review(s)

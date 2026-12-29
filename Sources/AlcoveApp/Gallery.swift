@@ -15,7 +15,7 @@ extension App {
     func gallery(_ p: Pane, _ scrollY: CGFloat) {
         let width = p.w
         p.mark(102, 21, 23)
-        p.text("Alcove", 127, 23, 72, 17, .warm, .semibold)
+        p.text("alcove", 127, 23, 72, 17, .warm, .semibold)
         let searchWidth = min(340, max(158, width - 870))
         p.put(search, 208, 16, searchWidth, 34)
         let filters: [Phase?] =
@@ -81,7 +81,7 @@ extension App {
             }
             if empty {
                 p.text(
-                    "Or ask your agent to use Alcove. You can close this window: Alcove stays in the "
+                    "Or ask your agent to use alcove. You can close this window: alcove stays in the "
                         + (NSScreen.screens.contains { $0.safeAreaInsets.top > 0 } ? "notch." : "menu bar."),
                     24, top + 236, width - 48, 12, .stone, center: true)
                 let needs = [("Accessibility", "to use your windows"), ("Screen Recording", "to show live previews")]
@@ -156,7 +156,7 @@ extension App {
         p.chip(s.phase.badge, width - 525, 21, 125, s.phase.color)
         if s.display != nil {
             p.button("View in PiP", width - 389, 16, 100) { [weak self] in self?.showPiP(s) }
-            if [.working, .paused].contains(s.phase) {
+            if s.canPause || s.phase == .paused {
                 p.button(s.phase == .paused ? "Resume" : "Pause", width - 281, 16, 82) { [weak self] in
                     self?.togglePause(s)
                 }
@@ -185,7 +185,8 @@ extension App {
             mask.text(
                 s.helping ? "You control this Space" : s.phase.badge, 15, height / 2 - 57, left - 30, 20,
                 s.phase.color, .semibold, center: true)
-            mask.text(s.requestText, 18, height / 2 - 17, left - 36, 13, .stone, center: true, lines: 3)
+            let words = s.pending == nil && !s.helping ? s.preview.problem ?? s.requestText : s.requestText
+            mask.text(words, 18, height / 2 - 17, left - 36, 13, .stone, center: true, lines: 3)
             if s.preview.problem != nil {
                 mask.button("Screen Recording", (left - 160) / 2, height / 2 + 53, 160) { privacy(true) }
             } else if s.phase == .failed {

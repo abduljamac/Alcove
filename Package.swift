@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "Alcove",
+    name: "alcove",
     platforms: [.macOS(.v14)],
     products: [
         .executable(name: "AlcoveApp", targets: ["AlcoveApp"]),

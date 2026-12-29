@@ -1,7 +1,7 @@
 import AlcoveKit
 import AppKit
 
-/// The windows a Space can hold, as a short list. Lives in the notch, so choosing one never opens Alcove.
+/// The windows a Space can hold, as a short list. Lives in the notch, so choosing one never opens alcove.
 @MainActor final class WindowPicker: Pane {
     enum Choice { case screen, window(WindowTarget) }
 
@@ -19,6 +19,7 @@ import AppKit
 
     init(_ request: Space?) {
         self.request = request
+        problem = request?.trouble ?? ""
         super.init(.panel, radius: 12, border: .edge)
         layer?.masksToBounds = true
         list.drawsBackground = false

@@ -12,7 +12,7 @@ final class AlcoveTests: XCTestCase {
         }
     }
     func testAgentCanWithdrawButNotEndWhatTheUserPaused() throws {
-        for phase in [Phase.review, .waiting, .working, .completed] {
+        for phase in [Phase.review, .waiting, .starting, .working, .completed] {
             try Access("one", phase: phase).require("one", command: "finish")
         }
         for phase in [Phase.paused, .unavailable, .stopped] {

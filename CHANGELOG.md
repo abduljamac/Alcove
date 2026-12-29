@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.3.0
+
+Agents start by themselves, alcove keeps itself up to date, and the name is now all lowercase.
+
+**Agents start by themselves**
+
+- Ask an agent to do something in an app and it gets a screen without you picking a window or pressing Start. alcove and the app open if they are closed.
+- The screen fits the window, so apps that cannot shrink no longer fail to start.
+- Agents no longer ask before each change, and they can take pictures of the window. Both are in Options. You are nudged when something is wrong or the agent needs guidance.
+- An agent can ask for an empty screen, and is told where its screen and window are, so it can use tools of its own.
+- When an agent closes or crashes, its windows come back straight away.
+- After you press Stop or Deny, that agent needs one click from you before it can start again.
+- If the only window is the one you are using, alcove leaves it alone, tells you, and carries on when you switch to another app.
+
+**Updates itself**
+
+- alcove finds new versions, checks them and installs them when no Space is in use. You no longer need to delete and reinstall it. It never restarts while an agent is working, or within an hour of one finishing.
+- **Check for Updates…** in the menu looks straight away.
+- Moving to this version is the last manual install, and macOS asks for Accessibility and Screen Recording once more.
+
+**Fixed**
+
+- A failed edit or press is now reported to the agent as an error.
+- Text you change while an agent is working is no longer overwritten when it happens to be the same length.
+- Lending the window you are typing in no longer leaves your keyboard in it.
+- A sandboxed program is told it is not allowed to reach alcove, instead of that alcove is not running.
+- Long lists show what is on screen, and no longer hide the rest of the window.
+- You can pause or take control while an agent waits for an answer.
+- alcove checks that a window came back to its old size and place, and says so.
+
 ## 0.2.0
 
 The first public release. Give an AI agent one of your windows on a virtual screen, and watch and approve its work from the notch.
@@ -9,7 +39,7 @@ The first public release. Give an AI agent one of your windows on a virtual scre
 - Point at the notch to look inside, or press ⌥Space to keep it open. It hides behind the camera when nothing is running.
 - Pick a window, approve changes, answer questions, pause and stop without leaving what you are doing.
 - Long requests scroll, and Approve appears once you reach the end.
-- Alcove no longer sits in the Dock. Its window is there for extra options, history and permissions.
+- alcove no longer sits in the Dock. Its window is there for extra options, history and permissions.
 
 **Easier for agents**
 
@@ -19,6 +49,6 @@ The first public release. Give an AI agent one of your windows on a virtual scre
 **Good to know**
 
 - Needs macOS 14 or later, on Apple silicon or Intel. The camera tab needs a MacBook with a notch. Other screens get a small tab at the top while an agent is working.
-- Alcove is experimental. It uses private macOS interfaces, and it does not isolate the agent from your account.
+- alcove is experimental. It uses private macOS interfaces, and it does not isolate the agent from your account.
 - The app is not notarised by Apple yet, so macOS may ask for your permissions again after an update.
 - If you used 0.1.0 with an agent, restart the agent. `attach`, `list` and `pause` have gone: use `start` with the name of a running Space, and `status`.

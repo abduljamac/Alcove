@@ -207,7 +207,7 @@ final class SpacingTests: XCTestCase {
             let list: [(String, Space.Pending?, Phase, String)] = [
                 ("short approval", .act([Action(ref: "1", control: field, text: "Ada")]), .review, "x"),
                 ("long approval", .act([Action(ref: "1", control: field, text: long)]), .review, "x"),
-                ("join", .attach(client: "x", label: "Codex"), .review, "x"),
+                ("join", .attach(client: "x", label: "Codex"), .review, "x"), ("again", .again, .review, "x"),
                 ("question", .question("Which one?"), .waiting, "x"), ("long question", .question(long), .waiting, "x"),
                 ("working", nil, .working, long), ("paused", nil, .paused, "Paused by you"),
                 ("long pause", nil, .paused, long), ("unavailable", nil, .unavailable, long),
@@ -371,6 +371,27 @@ final class NotchTests: XCTestCase {
         XCTAssertNil(app.peek)
         app.dismissIsland()
         XCTAssertTrue(app.peek === second)
+    }
+
+    @MainActor func testAnAgentThatStartedByItselfIsAnnouncedOnce() throws {
+        let app = try makeApp()
+        defer { app.island?.hide() }
+        let first = space("First", app)
+        app.renderIsland()
+        app.openIsland()
+        let s = space("Checkout", app)
+        s.pending = nil
+        s.unannounced = true
+        s.transition(.working, "Agent is working in Safari")
+        app.renderIsland()
+        XCTAssertTrue(app.current === first)
+        XCTAssertNil(app.peek, "Never interrupts an open panel")
+        app.dismissIsland()
+        XCTAssertTrue(app.peek === s)
+        app.peek = nil
+        s.note("Set “Name”")
+        app.renderIsland()
+        XCTAssertNil(app.peek, "Progress is not news")
     }
 
     @MainActor func testOtherSpacesAreReachableFromARequest() throws {
