@@ -4,7 +4,7 @@
 set -euo pipefail
 
 # Releases are signed with this certificate and no other. Scripts/signing.sh keeps it up to date.
-readonly SIGNED_BY='=identifier "com.abduljamac.alcove" and certificate leaf = H"0000000000000000000000000000000000000000"'
+readonly SIGNED_BY='=identifier "com.abduljamac.alcove" and certificate leaf = H"067bbd9c8cdd361c3e38dba2cd906ef7bf85c55d"'
 
 fail() {
   echo "alcove: $1" >&2
