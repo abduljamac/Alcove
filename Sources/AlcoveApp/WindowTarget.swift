@@ -193,6 +193,42 @@ final class WindowTarget: @unchecked Sendable {
     private func carryOn(_ open: () -> Bool = { true }) throws {
         if halted.withLock({ $0 }) || !open() { throw Problem("Stopped before it was done.") }
     }
+    private static let iconCache = OSAllocatedUnfairLock(initialState: [URL: CGImage]())
+
+    /// Pre-decodes small app icons off the main thread so rendering WindowPicker never stalls animations.
+    static func preloadIcons(for targets: [WindowTarget]) {
+        let urls = Set(targets.compactMap { $0.app.bundleURL })
+        guard !urls.isEmpty else { return }
+        let missing = iconCache.withLock { cache in urls.filter { cache[$0] == nil } }
+        guard !missing.isEmpty else { return }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        var decoded: [URL: CGImage] = [:]
+        for url in missing {
+            let src = NSWorkspace.shared.icon(forFile: url.path)
+            var rect = CGRect(x: 0, y: 0, width: 36, height: 36)
+            guard let cg = src.cgImage(forProposedRect: &rect, context: nil, hints: nil),
+                let ctx = CGContext(
+                    data: nil, width: 36, height: 36, bitsPerComponent: 8, bytesPerRow: 0,
+                    space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { continue }
+            ctx.interpolationQuality = .high
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 36, height: 36))
+            if let small = ctx.makeImage() { decoded[url] = small }
+        }
+        guard !decoded.isEmpty else { return }
+        let ready = decoded
+        iconCache.withLock { cache in
+            for (url, image) in ready { cache[url] = image }
+        }
+    }
+
+    static func cachedIcon(for app: NSRunningApplication) -> NSImage? {
+        guard let url = app.bundleURL,
+            let cg = iconCache.withLock({ $0[url] })
+        else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: 18, height: 18))
+    }
+
     static func available() -> [WindowTarget] {
         guard AXIsProcessTrusted() else { return [] }
         return AppFinder.running.filter { !$0.isHidden }.flatMap(windows)

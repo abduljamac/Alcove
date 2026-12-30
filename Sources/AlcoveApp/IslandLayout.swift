@@ -76,10 +76,34 @@ struct IslandLayout: Equatable {
     }
 
     /// Every state has the same path elements, so Core Animation can spring between any two.
-    func outline(_ mode: Mode) -> CGPath {
+    struct Shape: Equatable {
+        var width: CGFloat
+        var height: CGFloat
+        var flare: CGFloat
+        var corner: CGFloat
+        var shadow: CGFloat
+    }
+
+    func shape(_ mode: Mode) -> Shape {
         let r = body(mode)
         let flare: CGFloat = mode == .open ? 16 : mode == .idle ? 0 : 6
         let corner = min(r.height, mode == .open ? 26 : mode == .peek || mode == .tall ? 18 : 12)
+        let shadow: CGFloat = (mode == .closed || mode == .idle) ? 0 : mode == .open ? 0.6 : 0.4
+        return Shape(width: r.width, height: r.height, flare: flare, corner: corner, shadow: shadow)
+    }
+
+    func bodyRect(width: CGFloat, height: CGFloat) -> CGRect {
+        let w = min(canvas.width, max(0, width))
+        let h = min(canvas.height, max(0, height))
+        return CGRect(x: (canvas.width - w) / 2, y: 0, width: w, height: h)
+    }
+
+    func outline(_ mode: Mode) -> CGPath { outline(shape(mode)) }
+
+    func outline(_ s: Shape) -> CGPath {
+        let r = bodyRect(width: s.width, height: s.height)
+        let corner = max(0, min(s.corner, r.height, r.width / 2))
+        let flare = max(0, min(s.flare, max(0, r.height - corner), max(0, (canvas.width - r.width) / 2)))
         // Circular corners. The flares curve outward to meet the top edge like the housing itself.
         let k: CGFloat = 0.5523
         let path = CGMutablePath()

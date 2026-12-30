@@ -106,6 +106,151 @@ final class IslandLayoutTests: XCTestCase {
         XCTAssertFalse(intent.swipe(-50, open: true, began: true))
         XCTAssertTrue(intent.swipe(-20, open: true, began: false))
     }
+
+    func testSpringSettlesAndPreservesVelocityOnMidFlightReversal() {
+        for profile in [Spring.Profile.open, .close, .hover, .peek, .unpeek, .shadow] {
+            var s = Spring(0, epsilon: 0.05, velocityEpsilon: 0.2)
+            s.target = 270
+            for _ in 0..<240 where !s.settled { s.step(dt: 1.0 / 120.0, profile: profile) }
+            XCTAssertTrue(s.settled, "Spring must settle for \(profile)")
+            XCTAssertEqual(s.value, 270, accuracy: 0.001)
+            XCTAssertEqual(s.velocity, 0, accuracy: 0.001)
+        }
+        // Reversing mid-flight keeps momentum continuous instead of snapping.
+        var s = Spring(32)
+        s.target = 270
+        for _ in 0..<10 { s.step(dt: 1.0 / 120.0, profile: .open) }
+        let atTurn = s.value
+        let velocityAtTurn = s.velocity
+        XCTAssertGreaterThan(velocityAtTurn, 0)
+        s.target = 32
+        s.step(dt: 1.0 / 120.0, profile: .close)
+        XCTAssertGreaterThan(s.value, atTurn, "Initial step after reversal follows existing outward velocity")
+        for _ in 0..<240 where !s.settled { s.step(dt: 1.0 / 120.0, profile: .close) }
+        XCTAssertEqual(s.value, 32, accuracy: 0.001)
+    }
+
+    func testOutlineClampsSpringOvershootAndCollapsedShapes() throws {
+        let layout = try XCTUnwrap(macBook(frame, 771.5, 956.5))
+        let overshoot = IslandLayout.Shape(
+            width: layout.canvas.width + 40, height: layout.body(.open).height + 30, flare: 60, corner: 500, shadow: 1.2)
+        let box = layout.outline(overshoot).boundingBox
+        XCTAssertFalse(box.isNull)
+        XCTAssertGreaterThanOrEqual(box.minX, -0.01)
+        XCTAssertLessThanOrEqual(box.maxX, layout.canvas.width + 0.01)
+        let collapsed = IslandLayout.Shape(width: 150, height: -5, flare: 12, corner: 16, shadow: -0.1)
+        XCTAssertEqual(layout.outline(collapsed).boundingBox.height, 0, accuracy: 0.01)
+    }
+
+    @MainActor func testClosingYieldsKeyboardWithoutHiding() throws {
+        _ = NSApplication.shared
+        guard let screen = NSScreen.screens.first, let layout = IslandLayout(screen: screen) else {
+            throw XCTSkip("Needs a screen")
+        }
+        let panel = IslandPanel()
+        defer { panel.hide() }
+        panel.alphaValue = 0
+        panel.present(layout, mode: .open, key: "open") { _ in }
+        panel.makeKey()
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertTrue(panel.isKeyWindow)
+        panel.present(layout, mode: .closed, key: "closed") { _ in }
+        XCTAssertTrue(panel.isVisible, "Closing must keep the panel mapped while it animates")
+        XCTAssertFalse(panel.isKeyWindow, "Closing must still yield keyboard focus")
+        if !layout.global(.hover).contains(NSEvent.mouseLocation) {
+            XCTAssertEqual(panel.mode, .closed)
+        }
+    }
+
+    @MainActor func testMaskClipHitTestsVisibleBodyAndAllowsOpeningClicks() throws {
+        _ = NSApplication.shared
+        guard let screen = NSScreen.screens.first, let layout = IslandLayout(screen: screen) else {
+            throw XCTSkip("Needs a screen")
+        }
+        let panel = IslandPanel()
+        defer { panel.hide() }
+        panel.alphaValue = 0
+        // Present at .closed, then pump the runloop until settled.
+        var closedButton: NSButton?
+        panel.present(layout, mode: .closed, key: "closed") { p in
+            closedButton = p.button("Tab", 0, 0, p.w, p.h) {}
+        }
+        let root = try XCTUnwrap(panel.contentView)
+        // Wait for spring to settle so clip.allowTargetHit is false.
+        let deadline = Date() + 1.5
+        while Date() < deadline {
+            RunLoop.main.run(until: Date() + 0.02)
+        }
+        let closedBody = layout.body(.closed)
+        // `NSView.hitTest` expects coordinates in the receiver's superview (unflipped window coordinates).
+        let toSuperview: (NSPoint) -> NSPoint = { root.convert($0, to: root.superview) }
+        // Outside the visible closed body on the clear canvas must not reach the tab button.
+        let outside = toSuperview(NSPoint(x: 4, y: layout.canvas.height - 4))
+        XCTAssertTrue(root.hitTest(outside) === root)
+        // Inside the visible closed body reaches the button.
+        let insideClosed = toSuperview(NSPoint(x: closedBody.midX, y: closedBody.midY))
+        XCTAssertTrue(root.hitTest(insideClosed) === closedButton)
+
+        // Opening to .open must immediately allow hitting controls in the target layout mid-flight.
+        var openButton: NSButton?
+        panel.present(layout, mode: .open, key: "open") { p in
+            openButton = p.button("Action", p.w - 100, p.h - 40, 80, 30) {}
+        }
+        let openBody = layout.body(.open)
+        let targetHit = toSuperview(NSPoint(x: openBody.maxX - 60, y: openBody.maxY - 25))
+        XCTAssertTrue(root.hitTest(targetHit) === openButton)
+    }
+
+    @MainActor func testRapidToggleReversalsKeepSingleActivePaneAndYieldKey() throws {
+        _ = NSApplication.shared
+        guard let screen = NSScreen.screens.first, let layout = IslandLayout(screen: screen) else {
+            throw XCTSkip("Needs a screen")
+        }
+        let panel = IslandPanel()
+        defer { panel.hide() }
+        panel.alphaValue = 0
+        let shared = Pane(.clear)
+        let root = try XCTUnwrap(panel.contentView)
+
+        func collect(_ view: NSView) -> [NSTextField] {
+            (view as? NSTextField).map { [$0] } ?? [] + view.subviews.flatMap(collect)
+        }
+
+        // Mash open -> idle -> open -> closed -> open rapidly while animations are mid-flight.
+        let sequence: [(IslandLayout.Mode, String)] = [
+            (.open, "open-1"), (.idle, "idle-1"), (.open, "open-2"),
+            (.closed, "closed-2"), (.open, "open-3"), (.idle, "idle-3"), (.open, "open-4"),
+        ]
+        for (mode, tag) in sequence {
+            panel.present(layout, mode: mode, key: tag) { p in
+                p.text(tag, 16, 16, 120, 13, .warm, .semibold)
+                if mode == .open { p.put(shared, 16, 40, 80, 40) }
+            }
+            if mode == .open {
+                panel.makeKey()
+                XCTAssertTrue(panel.isKeyWindow)
+                // Reversing back to .open must immediately clear any outgoing exit pane and keep shared views mounted.
+                XCTAssertEqual(collect(root).map(\.stringValue), [tag])
+                XCTAssertTrue(shared.isDescendant(of: root))
+            } else {
+                XCTAssertFalse(panel.isKeyWindow, "Rapid close must yield keyboard focus synchronously")
+                XCTAssertTrue(panel.isVisible, "Rapid close must stay mapped while animating")
+            }
+            RunLoop.main.run(until: Date() + 0.03)
+        }
+
+        // Final close must clear the outgoing exit view once the transition settles.
+        panel.present(layout, mode: .idle, key: "final-idle") { p in
+            p.text("final-idle", 16, 16, 120, 13, .warm, .semibold)
+        }
+        XCTAssertFalse(panel.isKeyWindow)
+        let deadline = Date() + 1.0
+        while Date() < deadline {
+            RunLoop.main.run(until: Date() + 0.02)
+        }
+        XCTAssertEqual(collect(root).map(\.stringValue), ["final-idle"])
+        XCTAssertFalse(shared.isDescendant(of: root))
+    }
 }
 
 /// Everything in the notch must fit: nothing overlapping, cut off, too near the edge or under the camera.

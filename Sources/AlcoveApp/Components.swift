@@ -37,10 +37,44 @@ extension Phase {
     }
 }
 
-func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular, mono: Bool = false) -> NSFont {
+@MainActor private var fontCache: [String: NSFont] = [:]
+@MainActor private var symbolCache: [String: NSImage] = [:]
+
+@MainActor func symbolImage(_ name: String, size: CGFloat? = nil, weight: NSFont.Weight = .medium) -> NSImage? {
+    let key = "\(name):\(size.map { String(format: "%.1f", $0) } ?? "default"):\(weight.rawValue)"
+    if let cached = symbolCache[key] { return cached }
+    guard var image = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return nil }
+    if let size, let configured = image.withSymbolConfiguration(.init(pointSize: size, weight: weight)) {
+        image = configured
+    }
+    symbolCache[key] = image
+    return image
+}
+
+@MainActor func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular, mono: Bool = false) -> NSFont {
     let face = mono ? "GeistMono-Regular" : (weight >= .semibold ? "Geist-SemiBold" : "Geist-Regular")
-    return NSFont(name: face, size: size)
+    let key = "\(face):\(size):\(weight.rawValue):\(mono)"
+    if let cached = fontCache[key] { return cached }
+    let resolved =
+        NSFont(name: face, size: size)
         ?? (mono ? .monospacedSystemFont(ofSize: size, weight: weight) : .systemFont(ofSize: size, weight: weight))
+    fontCache[key] = resolved
+    return resolved
+}
+
+@MainActor enum Motion {
+    static var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    /// Request ProMotion 120Hz when available while remaining fluid on 60Hz displays.
+    static let highFrameRate = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+    static let easeOut = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
+
+    static func configure(_ animation: CAAnimation, duration: CFTimeInterval? = nil) {
+        animation.preferredFrameRateRange = highFrameRate
+        if let duration {
+            animation.duration = duration
+            animation.timingFunction = easeOut
+        }
+    }
 }
 
 @MainActor final class ActionButton: NSButton {
@@ -61,13 +95,38 @@ func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular, mono: Bool = fals
     }
     override var isHighlighted: Bool {
         didSet {
-            layer?.backgroundColor =
-                (isHighlighted ? base.blended(withFraction: 0.23, of: ink) ?? base : base).cgColor
+            guard isHighlighted != oldValue else { return }
+            let target = (isHighlighted ? base.blended(withFraction: 0.23, of: ink) ?? base : base).cgColor
+            guard let layer else { return }
+            if window != nil && !Motion.reduced {
+                let from = layer.presentation()?.backgroundColor ?? layer.backgroundColor
+                let anim = CABasicAnimation(keyPath: "backgroundColor")
+                anim.fromValue = from
+                anim.toValue = target
+                Motion.configure(anim, duration: isHighlighted ? 0.06 : 0.14)
+                layer.add(anim, forKey: "highlight")
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.backgroundColor = target
+            CATransaction.commit()
         }
     }
     /// Dimmed and deaf until it is.
     var ready = true {
-        didSet { alphaValue = ready ? 1 : 0.45 }
+        didSet {
+            guard ready != oldValue else { return }
+            let target: CGFloat = ready ? 1 : 0.45
+            if window != nil && !Motion.reduced {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.18
+                    context.timingFunction = Motion.easeOut
+                    animator().alphaValue = target
+                }
+            } else {
+                alphaValue = target
+            }
+        }
     }
     @objc func trigger() {
         // The click has arrived, so whatever it changes can be drawn at once.
@@ -75,8 +134,7 @@ func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular, mono: Bool = fals
         if ready { onPress() }
     }
     func show(_ symbol: String, _ color: NSColor, _ size: CGFloat = 12) {
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: size, weight: .medium))
+        image = symbolImage(symbol, size: size, weight: .medium)
         imagePosition = .imageOnly
         contentTintColor = color
     }
@@ -89,6 +147,7 @@ func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular, mono: Bool = fals
     private(set) var fits = true
     private let copy = NSTextField(wrappingLabelWithString: "")
     private let line: CGFloat
+    private var targetY: CGFloat?
 
     init(_ words: String, _ size: CGFloat, _ color: NSColor, width: CGFloat, height: CGFloat) {
         let face = font(size)
@@ -124,9 +183,26 @@ func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular, mono: Bool = fals
     func step(_ by: Int) {
         guard let page = documentView else { return }
         let end = max(0, page.frame.height - contentView.bounds.height)
-        let y = min(end, max(0, contentView.bounds.minY + CGFloat(by) * line * 3))
-        contentView.scroll(to: NSPoint(x: 0, y: y))
-        reflectScrolledClipView(contentView)
+        let origin = targetY ?? contentView.bounds.minY
+        let y = min(end, max(0, origin + CGFloat(by) * line * 3))
+        if window != nil && !Motion.reduced {
+            targetY = y
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.16
+                context.timingFunction = Motion.easeOut
+                contentView.animator().setBoundsOrigin(NSPoint(x: 0, y: y))
+            } completionHandler: { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if abs((self.targetY ?? -1) - y) < 0.5 { self.targetY = nil }
+                    self.reflectScrolledClipView(self.contentView)
+                }
+            }
+        } else {
+            targetY = nil
+            contentView.scroll(to: NSPoint(x: 0, y: y))
+            reflectScrolledClipView(contentView)
+        }
     }
     @objc private func moved() {
         if let page = documentView, contentView.bounds.maxY >= page.frame.height - 3 { finished() }

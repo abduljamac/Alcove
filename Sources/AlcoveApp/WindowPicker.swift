@@ -8,19 +8,28 @@ import AppKit
     /// The agent asking, or nil when the user is adding a Space.
     let request: Space?
     var problem = ""
-    var trusted = AXIsProcessTrusted()
+    var trusted: Bool
     var changed: () -> Void = {}
     var allow: () -> Void = {}
     private(set) var picked: Choice?
     private var rows: [(choice: Choice, view: Pane)] = []
     private var targets: [WindowTarget]?
+    private struct DrawnState: Equatable {
+        let trusted: Bool
+        let size: CGSize
+        let ids: [CGWindowID]?
+        let names: [String]?
+    }
+    private var drawn: DrawnState?
     private let list = NSScrollView()
     private let label = NSTextField(labelWithString: "")
     private static let row: CGFloat = 30
 
-    init(_ request: Space?) {
+    init(_ request: Space?, trusted: Bool? = nil) {
         self.request = request
+        self.trusted = trusted ?? App.accessibilityAllowed()
         problem = request?.trouble ?? ""
+        if !self.trusted { targets = [] }
         super.init(.panel, radius: 12, border: .edge)
         layer?.masksToBounds = true
         list.drawsBackground = false
@@ -38,22 +47,33 @@ import AppKit
     }
 
     /// Windows open and close, so ask again each time the list appears.
-    func load(_ spaces: Spaces) {
-        trusted = AXIsProcessTrusted()
-        guard trusted else { return show([]) }
+    func load(_ spaces: Spaces, trusted: Bool? = nil) {
+        self.trusted = trusted ?? App.accessibilityAllowed()
+        guard self.trusted else { return show([]) }
         spaces.windows { [weak self] in self?.show($0) }
     }
     func show(_ found: [WindowTarget]) {
+        let hadPick = picked != nil
+        let oldProblem = problem
         targets = found
         if let old = target { picked = found.first { $0.id == old.id }.map { .window($0) } }
         if picked == nil, let hint = request?.hint, let match = found.first(where: { $0.matches(hint) }) {
             picked = .window(match)
         }
         draw()
-        changed()
+        if (picked != nil) != hadPick || problem != oldProblem { changed() }
     }
 
     func draw() {
+        let state = DrawnState(
+            trusted: trusted, size: bounds.size,
+            ids: targets?.map(\.id), names: targets?.map(\.name))
+        if state == drawn && !subviews.isEmpty {
+            highlight(animated: false)
+            return
+        }
+        let wasLoading = drawn?.ids == nil && targets != nil
+        drawn = state
         subviews.forEach { $0.removeFromSuperview() }
         rows = []
         let choices = (targets ?? []).map { Choice.window($0) } + (request == nil ? [.screen] : [])
@@ -76,6 +96,7 @@ import AppKit
             return
         }
         put(list, 1, 1, w - 2, room - 2)
+        list.wantsLayer = true
         let body = Pane(.clear)
         body.frame = NSRect(x: 0, y: 0, width: w - 2, height: max(room - 2, CGFloat(choices.count) * Self.row + 6))
         for (i, choice) in choices.enumerated() {
@@ -85,9 +106,9 @@ import AppKit
             icon.imageScaling = .scaleProportionallyUpOrDown
             if case .window(let target) = choice {
                 name = target.name
-                icon.image = target.app.icon
+                icon.image = WindowTarget.cachedIcon(for: target.app) ?? target.app.icon
             } else {
-                icon.image = NSImage(systemSymbolName: "display", accessibilityDescription: nil)
+                icon.image = symbolImage("display")
                 icon.contentTintColor = .stone
             }
             row.put(icon, 7, 5, 18, 18)
@@ -99,12 +120,19 @@ import AppKit
             rows.append((choice, row))
         }
         list.documentView = body
-        highlight()
+        highlight(animated: false)
+        if wasLoading, window?.isVisible == true, !Motion.reduced, let layer = list.layer {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            Motion.configure(fade, duration: 0.16)
+            layer.add(fade, forKey: "reveal")
+        }
     }
     func pick(_ choice: Choice) {
         picked = choice
         problem = ""
-        highlight()
+        highlight(animated: window != nil && !Motion.reduced)
         changed()
     }
     /// Arrow keys.
@@ -113,10 +141,23 @@ import AppKit
         let now = rows.firstIndex { same($0.choice, picked) }
         pick(rows[min(rows.count - 1, max(0, now.map { $0 + by } ?? 0))].choice)
     }
-    private func highlight() {
+    private func highlight(animated: Bool) {
         for (choice, view) in rows {
             let on = same(choice, picked)
-            view.layer?.backgroundColor = (on ? NSColor.mint.withAlphaComponent(0.18) : .clear).cgColor
+            let target = (on ? NSColor.mint.withAlphaComponent(0.18) : .clear).cgColor
+            if let layer = view.layer, layer.backgroundColor != target {
+                if animated {
+                    let anim = CABasicAnimation(keyPath: "backgroundColor")
+                    anim.fromValue = layer.presentation()?.backgroundColor ?? layer.backgroundColor
+                    anim.toValue = target
+                    Motion.configure(anim, duration: 0.12)
+                    layer.add(anim, forKey: "select")
+                }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                layer.backgroundColor = target
+                CATransaction.commit()
+            }
             view.subviews.last?.setAccessibilityValue(on ? 1 : 0)
             if on { view.scrollToVisible(view.bounds) }
         }

@@ -269,8 +269,9 @@ extension App {
 
     /// Pick a window and start, for the user or for an agent that asked.
     private func choose(_ request: Space?, _ active: [Space], _ layout: IslandLayout) {
+        let accessibility = permitted[0]
         if picker == nil || picker?.request !== request {
-            let made = WindowPicker(request)
+            let made = WindowPicker(request, trusted: accessibility)
             made.allow = { [weak self] in self?.allow(false) }
             made.changed = { [weak self, weak made] in
                 if let self, expanded, picker === made { renderIsland() }
@@ -286,7 +287,7 @@ extension App {
         // Windows open and close, so look again each time the panel opens.
         if !pickerLoaded {
             pickerLoaded = true
-            picker.load(spaces)
+            picker.load(spaces, trusted: accessibility)
         }
     }
     func form(_ p: Pane, _ picker: WindowPicker, _ active: [Space], _ layout: IslandLayout) {
@@ -650,6 +651,7 @@ extension App {
         guard s.display != nil, let screen = NSScreen.screens.first else { return show(s) }
         selected = s
         pipSpace = s
+        let wasVisible = pip?.isVisible == true
         if pip == nil {
             let frame = screen.visibleFrame
             let made = pipPanel(
@@ -663,14 +665,55 @@ extension App {
         fold()
         renderIsland()
         renderPiP()
-        pip?.orderFrontRegardless()
+        if !wasVisible, !Motion.reduced, let pip, let layer = pip.contentView?.layer {
+            pip.alphaValue = 0
+            pip.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.18
+                context.timingFunction = Motion.easeOut
+                pip.animator().alphaValue = 1
+            }
+            let small: CGFloat = 0.95
+            let size = layer.bounds.size
+            let scale = CASpringAnimation(keyPath: "transform")
+            scale.fromValue = CATransform3DScale(
+                CATransform3DMakeTranslation(size.width * (1 - small) / 2, size.height * (1 - small) / 2, 0),
+                small, small, 1)
+            scale.toValue = CATransform3DIdentity
+            let rate = 2 * CGFloat.pi / 0.30
+            scale.stiffness = rate * rate
+            scale.damping = 2 * 0.88 * rate
+            scale.duration = min(0.6, scale.settlingDuration)
+            Motion.configure(scale)
+            layer.add(scale, forKey: "pipScale")
+        } else {
+            pip?.alphaValue = 1
+            pip?.orderFrontRegardless()
+        }
     }
-    func hidePiP() {
-        pip?.orderOut(nil)
-        pip?.contentView = nil
-        pip?.delegate = nil
+    func hidePiP(animated: Bool = false) {
+        guard let closing = pip else {
+            pipSpace = nil
+            return
+        }
+        closing.delegate = nil
         pip = nil
         pipSpace = nil
+        guard animated, !Motion.reduced, closing.isVisible, closing.alphaValue > 0.01 else {
+            closing.orderOut(nil)
+            closing.contentView = nil
+            return
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.14
+            context.timingFunction = Motion.easeOut
+            closing.animator().alphaValue = 0
+        } completionHandler: {
+            MainActor.assumeIsolated {
+                closing.orderOut(nil)
+                closing.contentView = nil
+            }
+        }
     }
     func renderPiP() {
         if held(pip, { $0.renderPiP() }) { return }
@@ -692,7 +735,7 @@ extension App {
                 self?.togglePause(s)
             }
         }
-        p.button("×", p.w - 39, 10, 29, 29, .panel, .warm) { [weak self] in self?.hidePiP() }.toolTip =
+        p.button("×", p.w - 39, 10, 29, 29, .panel, .warm) { [weak self] in self?.hidePiP(animated: true) }.toolTip =
             "Close preview"
         if s.pending != nil || s.preview.problem != nil {
             let mask = p.box(10, 48, p.w - 20, height - 58, .night.withAlphaComponent(0.90), 12, nil)

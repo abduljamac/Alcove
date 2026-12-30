@@ -124,7 +124,7 @@ final class Frames: NSObject, SCStreamOutput, SCStreamDelegate {
             if let problem { visible.forEach { $0.message(problem) } }
             return
         }
-        guard CGPreflightScreenCaptureAccess() else {
+        guard App.screenCaptureAllowed() else {
             fail("Allow Screen Recording to preview")
             return
         }

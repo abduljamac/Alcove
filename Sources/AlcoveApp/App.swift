@@ -125,6 +125,7 @@ import Carbon.HIToolbox
         // An agent can open alcove, so a missing picture is no reason to interrupt.
         let known = UserDefaults.standard.bool(forKey: "Launched")
         UserDefaults.standard.set(true, forKey: "Launched")
+        Self.primePermissions()
         refreshMenu()
         offering = !known
         if known && need == nil { renderIsland() } else { browse(quietly: true) }
@@ -134,7 +135,60 @@ import Carbon.HIToolbox
     /// Accessibility, then Screen Recording.
     var permitted: [Bool] { permissions() }
     /// Tests replace this, because the answer depends on the Mac.
-    var permissions: () -> [Bool] = { [AXIsProcessTrusted(), CGPreflightScreenCaptureAccess()] }
+    var permissions: () -> [Bool] = { [App.accessibilityAllowed(), App.screenCaptureAllowed()] }
+
+    private static var cachedAccessibility: (value: Bool, at: TimeInterval)?
+    private static var refreshingAccessibility = false
+    /// `AXIsProcessTrusted()` performs synchronous TCC IPC (~5–15 ms when cold). Serve a cached
+    /// result during animation frames and refresh off the main thread once stale.
+    static func accessibilityAllowed() -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let cached = cachedAccessibility {
+            if now - cached.at >= 1.5 && !refreshingAccessibility {
+                refreshingAccessibility = true
+                DispatchQueue.global(qos: .utility).async {
+                    let trusted = AXIsProcessTrusted()
+                    let updated = ProcessInfo.processInfo.systemUptime
+                    DispatchQueue.main.async {
+                        cachedAccessibility = (trusted, updated)
+                        refreshingAccessibility = false
+                    }
+                }
+            }
+            return cached.value
+        }
+        let trusted = AXIsProcessTrusted()
+        cachedAccessibility = (trusted, now)
+        return trusted
+    }
+
+    private static var cachedCapture: (value: Bool, at: TimeInterval)?
+    /// `CGPreflightScreenCaptureAccess()` blocks for ~10–15 ms per call and is not cached by macOS.
+    /// Cache positive results for the process lifetime (revoking restarts the app) and negative results
+    /// briefly so back-to-back reads during `⌥Space` never stall an animation frame.
+    static func screenCaptureAllowed() -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let cached = cachedCapture {
+            if cached.value || now - cached.at < 0.9 { return cached.value }
+        }
+        let allowed = CGPreflightScreenCaptureAccess()
+        cachedCapture = (allowed, now)
+        return allowed
+    }
+    private static func primePermissions() {
+        let needAccessibility = cachedAccessibility == nil
+        let needCapture = cachedCapture == nil
+        guard needAccessibility || needCapture else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let trusted = needAccessibility ? AXIsProcessTrusted() : nil
+            let capture = needCapture ? CGPreflightScreenCaptureAccess() : nil
+            let now = ProcessInfo.processInfo.systemUptime
+            DispatchQueue.main.async {
+                if let trusted, cachedAccessibility == nil { cachedAccessibility = (trusted, now) }
+                if let capture, cachedCapture == nil || capture { cachedCapture = (capture, now) }
+            }
+        }
+    }
     @objc private func refreshIslandPosition() { renderIsland() }
     func applicationWillTerminate(_ notification: Notification) {
         island?.hide()
@@ -155,7 +209,7 @@ import Carbon.HIToolbox
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if sender === pip {
-            hidePiP()
+            hidePiP(animated: true)
             return false
         }
         return true

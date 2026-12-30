@@ -301,6 +301,7 @@ struct Waiter {
         let used = used
         DispatchQueue.global(qos: .userInitiated).async {
             let list = WindowTarget.available().filter { !used.contains($0.id) }
+            WindowTarget.preloadIcons(for: list)
             DispatchQueue.main.async { done(list) }
         }
     }
