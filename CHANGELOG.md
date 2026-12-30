@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1
+
+Notch and UI animations are now smooth at 120Hz, including when rapidly toggling with ⌥Space.
+
+- The notch now opens, closes, and reverses mid-flight with a display-linked spring and GPU mask instead of fixed-duration snapshots.
+- Closing the notch hands the keyboard back without stalling, and opening no longer blocks on permission checks, icon decoding, or outside-click monitor setup.
+- Button presses, selection highlights, status dots, and picture-in-picture transitions animate smoothly and respect Reduce Motion.
+
 ## 0.4.0
 
 alcove now lives entirely in the notch. The window is gone, and so is the Dock icon that came with it.
